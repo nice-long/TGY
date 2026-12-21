@@ -1,4 +1,4 @@
-# TGY Energy Player (v2.3.0 — Đợt 2)
+# TGY Energy Player (v2.4.0 — Nâng cấp trải nghiệm & Đề xuất vô hạn)
 
 Cập nhật nền móng điều hướng, chống trùng lặp và sửa lỗi build từ `v2.1.0`:
 
@@ -32,3 +32,13 @@ Cập nhật nền móng điều hướng, chống trùng lặp và sửa lỗi 
   - **Chương video (Chapters):** lấy từ `StreamInfo.getStreamSegments()`, hiện dải chip cuộn ngang (tự ẩn khi video không có chương), bấm để tua thẳng.
   - **Chế độ Chỉ âm thanh (`Chỉ nhạc`):** tắt track video (`TRACK_TYPE_VIDEO`) trực tiếp trên cùng luồng, không cần tải lại stream.
   - **Hẹn giờ tắt (`Sleep Timer`):** `15 / 30 / 45 / 60 phút` / `Hết video này` / `Tắt hẹn giờ`, đếm ngược ngay trên nút và dừng hẳn khi hết giờ.
+
+- **Nâng cấp `v2.4.0`:**
+  - **Thư viện phân nhóm ngày tháng** (`Hôm nay`, `Hôm qua`, `dd/MM/yyyy`, `Trước đó`) kèm giờ xem ở tab Lịch sử.
+  - **Nút `<` màn phát** luôn quay về Trang chủ mà **không dừng/reload** video đang nghe.
+  - **Thoát ứng dụng tự phát nền** (không tự bật Pop-up PiP; nút `Pop-up` vẫn mở tay được).
+  - **Gom `Độ phân giải`, `Lặp`, `Phụ đề (CC)`, `Chỉ nhạc`, `Hẹn giờ tắt` vào 1 nút `Cài đặt video`**, giữ nguyên dải `Đặt A / Đặt B` gọn bên ngoài.
+  - **Hiệu ứng chuyển cảnh mượt (~0.55s)** chạy song song lúc trích xuất link video.
+  - **Double-tap tua 10 giây** bên trái (`« -10s`) / phải (`+10s »`) có cộng dồn.
+  - **Đề xuất & Trang chủ vô hạn** (tự tải thêm + fallback khi hết video liên quan).
+  - **Tự động phát video tiếp theo** khi hết video (trừ khi bật Hẹn giờ hết bài hoặc Lặp 1 bài).

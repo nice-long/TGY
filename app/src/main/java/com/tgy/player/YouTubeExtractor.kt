@@ -73,6 +73,29 @@ object YouTubeExtractor {
                 .filter { !it.content.isNullOrBlank() }
                 .maxByOrNull { it.averageBitrate }
 
+            val qualityOptions = mutableListOf<VideoQualityOption>()
+            val seenHeights = HashSet<String>()
+            info.videoStreams
+                .filter { !it.content.isNullOrBlank() }
+                .sortedWith(
+                    compareByDescending<org.schabi.newpipe.extractor.stream.VideoStream> { it.height }
+                        .thenByDescending { it.format?.suffix.equals("mp4", true) }
+                )
+                .forEach { vs ->
+                    val ext = vs.format?.suffix?.uppercase() ?: "VID"
+                    val key = "${vs.height}-$ext"
+                    if (seenHeights.add(key)) {
+                        val hLabel = if (vs.height > 0) "${vs.height}p ($ext)" else ext
+                        qualityOptions.add(VideoQualityOption(hLabel, vs.content, isHls = false, height = vs.height))
+                    }
+                }
+            if (hls != null) {
+                qualityOptions.add(VideoQualityOption("Tự động (HLS)", hls, isHls = true, height = 0))
+            }
+            if (audioOnly != null && qualityOptions.isEmpty()) {
+                qualityOptions.add(VideoQualityOption("Audio ${audioOnly.averageBitrate}kbps", audioOnly.content, isHls = false, height = 0))
+            }
+
             val (url, tag, isHls) = when {
                 muxedMp4 != null -> Triple(muxedMp4.content, "MP4 ${muxedMp4.height}p", false)
                 anyMuxed != null -> Triple(anyMuxed.content, "${anyMuxed.format?.name ?: "VID"} ${anyMuxed.height}p", false)
@@ -135,7 +158,8 @@ object YouTubeExtractor {
                 durationSec = info.duration,
                 videoId = videoId,
                 subtitles = subtitles,
-                chapters = chapters
+                chapters = chapters,
+                qualityOptions = qualityOptions
             )
         }
     }

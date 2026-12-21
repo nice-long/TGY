@@ -43,6 +43,15 @@ class VideoAdapter(
         notifyDataSetChanged()
     }
 
+    fun appendItems(moreItems: List<VideoCard>) {
+        if (moreItems.isEmpty()) return
+        val start = items.size
+        items.addAll(moreItems)
+        notifyItemRangeInserted(start, moreItems.size)
+    }
+
+    fun currentItems(): List<VideoCard> = items.toList()
+
     class VH(view: View) : RecyclerView.ViewHolder(view) {
         val ivThumb: ImageView = view.findViewById(R.id.ivThumb)
         val tvDuration: TextView = view.findViewById(R.id.tvDuration)

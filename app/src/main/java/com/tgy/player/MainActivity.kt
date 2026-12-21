@@ -33,6 +33,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.ImageViewCompat
 import androidx.lifecycle.lifecycleScope
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.widget.LinearLayout
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -85,7 +87,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var homeAdapter: VideoAdapter
     private lateinit var relatedAdapter: VideoAdapter
-    private lateinit var libraryAdapter: VideoAdapter
+    private lateinit var libraryAdapter: LibraryAdapter
     private lateinit var suggestionAdapter: ArrayAdapter<String>
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -129,6 +131,27 @@ class MainActivity : AppCompatActivity() {
     private var repeatPointBMs: Long? = null
     private var sleepUntilMs: Long = 0L
     private var sleepAtEndOfVideo = false
+    private var selectedQualityLabel: String? = null
+    private var isLoadingMoreHome = false
+    private var isLoadingMoreRelated = false
+    private var homeMorePageIndex = 0
+    private var relatedMorePageIndex = 0
+    private val currentRelatedItems = mutableListOf<VideoCard>()
+    private val sessionPlayedKeys = HashSet<String>()
+    private var leftSeekAccumSec = 0
+    private var rightSeekAccumSec = 0
+    private var seekBadgeResetJob: Job? = null
+    private var transitionHideJob: Job? = null
+    private val fallbackQueries = listOf(
+        "nhạc remix hot việt nam",
+        "hoodtrap playlist",
+        "nhạc chill lofi việt",
+        "phonk sped up",
+        "nhạc trẻ thịnh hành",
+        "gaming montage music",
+        "hip hop vietnam",
+        "electronic energy mix"
+    )
 
     private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
@@ -158,10 +181,12 @@ class MainActivity : AppCompatActivity() {
                         if (repeatMode == Player.REPEAT_MODE_ONE) {
                             repeatMode = Player.REPEAT_MODE_OFF
                             controller?.repeatMode = Player.REPEAT_MODE_OFF
-                            styleRepeatButton()
+                            updateSettingsHint()
                         }
                         controller?.pause()
                         Toast.makeText(this@MainActivity, "Đã dừng phát khi hết video", Toast.LENGTH_SHORT).show()
+                    } else if (repeatMode != Player.REPEAT_MODE_ONE) {
+                        playNextRelatedVideo()
                     }
                 }
             }
@@ -308,13 +333,31 @@ class MainActivity : AppCompatActivity() {
             }
         })
         binding.btnBackHome.setOnClickListener { handleBackAction() }
-        binding.btnBackPlayer.setOnClickListener { handleBackAction() }
+        binding.btnBackPlayer.setOnClickListener { navigateToHomeKeepingPlayback() }
         binding.btnBackLibrary.setOnClickListener { handleBackAction() }
+    }
+
+    private fun navigateToHomeKeepingPlayback() {
+        val target = if (isHomeSearchMode && lastSearchQuery.isNotBlank()) {
+            ScreenState.HomeSearch(lastSearchQuery, cachedSearchItems, cachedSearchStatus, homeSearchScrollState)
+        } else {
+            ScreenState.HomeTrending(cachedTrendingItems, cachedTrendingStatus, homeTrendingScrollState)
+        }
+        switchTab(TAB_HOME)
+        currentScreen = target
+        val scroll = if (isHomeSearchMode) homeSearchScrollState else homeTrendingScrollState
+        restoreScrollState(binding.rvHome, scroll)
+        updateBackButtonsVisibility()
     }
 
     private fun handleBackAction(): Boolean {
         if (binding.etSearch.isPopupShowing) {
             binding.etSearch.dismissDropDown()
+            return true
+        }
+
+        if (currentTab == TAB_PLAYER) {
+            navigateToHomeKeepingPlayback()
             return true
         }
 
@@ -489,7 +532,7 @@ class MainActivity : AppCompatActivity() {
         relatedAdapter = VideoAdapter(isLargeHomeCard = false) { item ->
             openVideo(item.url, titleHint = item.title, pushHistory = true)
         }
-        libraryAdapter = VideoAdapter(isLargeHomeCard = false) { item ->
+        libraryAdapter = LibraryAdapter { item ->
             openVideo(item.url, titleHint = item.title, pushHistory = true)
         }
 
@@ -501,6 +544,110 @@ class MainActivity : AppCompatActivity() {
 
         binding.rvLibrary.layoutManager = LinearLayoutManager(this)
         binding.rvLibrary.adapter = libraryAdapter
+
+        binding.rvHome.addOnScrollListener(object : androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
+            override fun onScrolled(rv: androidx.recyclerview.widget.RecyclerView, dx: Int, dy: Int) {
+                if (dy <= 0 || isLoadingMoreHome) return
+                val lm = rv.layoutManager as? LinearLayoutManager ?: return
+                val total = lm.itemCount
+                val lastVisible = lm.findLastVisibleItemPosition()
+                if (total > 0 && lastVisible >= total - 4) {
+                    loadMoreHomeVideos()
+                }
+            }
+        })
+
+        binding.rvRelated.addOnScrollListener(object : androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
+            override fun onScrolled(rv: androidx.recyclerview.widget.RecyclerView, dx: Int, dy: Int) {
+                if (dy <= 0 || isLoadingMoreRelated) return
+                val lm = rv.layoutManager as? LinearLayoutManager ?: return
+                val total = lm.itemCount
+                val lastVisible = lm.findLastVisibleItemPosition()
+                if (total > 0 && lastVisible >= total - 3) {
+                    loadMoreRelatedVideos()
+                }
+            }
+        })
+    }
+
+    private fun loadMoreHomeVideos() {
+        isLoadingMoreHome = true
+        val existingKeys = homeAdapter.currentItems().map { YouTubeUrlUtils.dedupKey(it.url) }.toHashSet()
+        val query = if (isHomeSearchMode && lastSearchQuery.isNotBlank()) {
+            val suffix = listOf("remix", "mix", "2026", "live", "playlist")[homeMorePageIndex % 5]
+            "$lastSearchQuery $suffix"
+        } else {
+            fallbackQueries[homeMorePageIndex % fallbackQueries.size]
+        }
+        homeMorePageIndex++
+        lifecycleScope.launch {
+            YouTubeExtractor.search(query).onSuccess { list ->
+                val filtered = library.filterFeed(list, hideRecent24h = false)
+                val fresh = filtered.items.filter { existingKeys.add(YouTubeUrlUtils.dedupKey(it.url)) }
+                if (fresh.isNotEmpty()) {
+                    homeAdapter.appendItems(fresh)
+                    if (isHomeSearchMode) {
+                        cachedSearchItems = homeAdapter.currentItems()
+                    } else {
+                        cachedTrendingItems = homeAdapter.currentItems()
+                    }
+                }
+            }
+            isLoadingMoreHome = false
+        }
+    }
+
+    private fun loadMoreRelatedVideos() {
+        isLoadingMoreRelated = true
+        val stream = currentStream
+        val excludeKey = stream?.videoId ?: activeVideoUrl?.let { YouTubeUrlUtils.dedupKey(it) }
+        val existingKeys = currentRelatedItems.map { YouTubeUrlUtils.dedupKey(it.url) }.toHashSet()
+        if (!excludeKey.isNullOrBlank()) existingKeys.add(excludeKey)
+
+        val query = when {
+            stream != null && relatedMorePageIndex % 3 == 0 && stream.channel.isNotBlank() -> stream.channel
+            stream != null && relatedMorePageIndex % 3 == 1 && stream.title.isNotBlank() ->
+                stream.title.split(" ").take(3).joinToString(" ")
+            else -> fallbackQueries[relatedMorePageIndex % fallbackQueries.size]
+        }
+        relatedMorePageIndex++
+
+        lifecycleScope.launch {
+            YouTubeExtractor.search(query).onSuccess { list ->
+                val filtered = library.filterFeed(list, excludeKey = excludeKey, hideRecent24h = false)
+                val fresh = filtered.items.filter { existingKeys.add(YouTubeUrlUtils.dedupKey(it.url)) }
+                if (fresh.isNotEmpty()) {
+                    currentRelatedItems.addAll(fresh)
+                    relatedAdapter.appendItems(fresh)
+                }
+            }
+            isLoadingMoreRelated = false
+        }
+    }
+
+    private fun playNextRelatedVideo() {
+        val next = currentRelatedItems.firstOrNull {
+            !sessionPlayedKeys.contains(YouTubeUrlUtils.dedupKey(it.url))
+        } ?: currentRelatedItems.firstOrNull()
+
+        if (next != null) {
+            Toast.makeText(this, "Tự chuyển: ${next.title}", Toast.LENGTH_SHORT).show()
+            loadAndPlay(next.url, pushHistory = false, titleHint = next.title)
+        } else {
+            val q = fallbackQueries[relatedMorePageIndex % fallbackQueries.size]
+            relatedMorePageIndex++
+            lifecycleScope.launch {
+                YouTubeExtractor.search(q).onSuccess { list ->
+                    val candidate = list.firstOrNull { !sessionPlayedKeys.contains(YouTubeUrlUtils.dedupKey(it.url)) }
+                        ?: list.firstOrNull()
+                    if (candidate != null) {
+                        currentRelatedItems.addAll(list)
+                        relatedAdapter.appendItems(list)
+                        loadAndPlay(candidate.url, pushHistory = false, titleHint = candidate.title)
+                    }
+                }
+            }
+        }
     }
 
     private fun openVideo(url: String, titleHint: String = "", pushHistory: Boolean) {
@@ -896,20 +1043,142 @@ class MainActivity : AppCompatActivity() {
             downloadCurrentStream(stream)
         }
 
-        binding.btnRepeatMode.setOnClickListener { cycleRepeatMode() }
-        binding.btnAudioOnly.setOnClickListener { toggleAudioOnly() }
-        binding.btnSubtitles.setOnClickListener { showSubtitlesDialog() }
-        binding.btnSleepTimer.setOnClickListener { showSleepTimerDialog() }
+        binding.btnVideoSettings.setOnClickListener { showVideoSettingsDialog() }
 
         binding.btnSetA.setOnClickListener { setRepeatPointA() }
         binding.btnSetB.setOnClickListener { setRepeatPointB() }
         binding.btnClearAb.setOnClickListener { clearAbRepeat() }
 
-        styleRepeatButton()
-        styleAudioOnlyButton()
-        styleSubtitleButton()
-        styleSleepTimerButton()
+        setupDoubleTapSeek()
+        updateSettingsHint()
         updateAbRepeatUi()
+    }
+
+    private fun setupDoubleTapSeek() {
+        val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                val active = controller ?: return false
+                val width = binding.playerContainer.width
+                if (width <= 0) return false
+                val isLeft = e.x < width / 2f
+                val deltaMs = if (isLeft) -10_000L else 10_000L
+                val dur = active.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+                val target = (active.currentPosition + deltaMs).coerceIn(0L, dur)
+                active.seekTo(target)
+                showSeekFeedback(isLeft)
+                return true
+            }
+        })
+
+        binding.playerView.setOnTouchListener { _, event ->
+            gestureDetector.onTouchEvent(event)
+            false
+        }
+    }
+
+    private fun showSeekFeedback(isLeft: Boolean) {
+        if (isLeft) {
+            leftSeekAccumSec += 10
+            rightSeekAccumSec = 0
+            binding.tvSeekLeftBadge.text = "« -${leftSeekAccumSec}s"
+            binding.tvSeekLeftBadge.visibility = View.VISIBLE
+            binding.tvSeekLeftBadge.animate().cancel()
+            binding.tvSeekLeftBadge.alpha = 1f
+            binding.tvSeekRightBadge.visibility = View.GONE
+        } else {
+            rightSeekAccumSec += 10
+            leftSeekAccumSec = 0
+            binding.tvSeekRightBadge.text = "+${rightSeekAccumSec}s »"
+            binding.tvSeekRightBadge.visibility = View.VISIBLE
+            binding.tvSeekRightBadge.animate().cancel()
+            binding.tvSeekRightBadge.alpha = 1f
+            binding.tvSeekLeftBadge.visibility = View.GONE
+        }
+        seekBadgeResetJob?.cancel()
+        seekBadgeResetJob = lifecycleScope.launch {
+            delay(650L)
+            val target = if (isLeft) binding.tvSeekLeftBadge else binding.tvSeekRightBadge
+            target.animate().alpha(0f).setDuration(220L).withEndAction {
+                target.visibility = View.GONE
+                leftSeekAccumSec = 0
+                rightSeekAccumSec = 0
+            }.start()
+        }
+    }
+
+    private fun showVideoSettingsDialog() {
+        val repeatText = when (repeatMode) {
+            Player.REPEAT_MODE_ONE -> "1 bài"
+            Player.REPEAT_MODE_ALL -> "Tất cả"
+            else -> "Tắt"
+        }
+        val subText = selectedSubtitle?.label ?: "Tắt"
+        val audioText = if (isAudioOnly) "Đang bật" else "Tắt"
+        val sleepText = when {
+            sleepAtEndOfVideo -> "Hết video này"
+            sleepUntilMs > 0L -> formatTimeMs(sleepUntilMs - System.currentTimeMillis())
+            else -> "Tắt"
+        }
+        val qualText = selectedQualityLabel ?: currentStream?.infoText ?: "Tự động"
+
+        val items = arrayOf(
+            "Độ phân giải: $qualText",
+            "Chế độ lặp: $repeatText",
+            "Phụ đề (CC): $subText",
+            "Chỉ nhạc (tắt hình): $audioText",
+            "Hẹn giờ tắt: $sleepText"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Cài đặt video")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showQualityDialog()
+                    1 -> {
+                        cycleRepeatMode()
+                        Toast.makeText(this, "Lặp: ${when (repeatMode) { Player.REPEAT_MODE_ONE -> "1 bài"; Player.REPEAT_MODE_ALL -> "Tất cả"; else -> "Tắt" }}", Toast.LENGTH_SHORT).show()
+                    }
+                    2 -> showSubtitlesDialog()
+                    3 -> toggleAudioOnly()
+                    4 -> showSleepTimerDialog()
+                }
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
+    }
+
+    private fun showQualityDialog() {
+        val stream = currentStream ?: return
+        val options = stream.qualityOptions
+        if (options.isEmpty()) {
+            Toast.makeText(this, "Không có lựa chọn độ phân giải khác", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = options.map { it.label }.toTypedArray()
+        val currentIdx = options.indexOfFirst { it.label == selectedQualityLabel || it.url == stream.url }.coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Chọn độ phân giải")
+            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                dialog.dismiss()
+                val chosen = options[which]
+                selectedQualityLabel = chosen.label
+                val updated = stream.copy(url = chosen.url, isHls = chosen.isHls, infoText = chosen.label)
+                currentStream = updated
+                binding.tvQualityBadge.text = chosen.label
+                val activeController = controller
+                if (activeController != null) {
+                    val pos = activeController.currentPosition.coerceAtLeast(0L)
+                    val shouldPlay = activeController.playWhenReady
+                    val item = buildMediaItemForStream(updated, selectedSubtitle)
+                    activeController.setMediaItem(item, pos)
+                    applyTrackPreferences(activeController)
+                    activeController.prepare()
+                    activeController.playWhenReady = shouldPlay
+                    applySpeedAndPitch()
+                }
+                updateSettingsHint()
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
     }
 
     private fun cycleRepeatMode() {
@@ -919,36 +1188,14 @@ class MainActivity : AppCompatActivity() {
             else -> Player.REPEAT_MODE_OFF
         }
         controller?.repeatMode = repeatMode
-        styleRepeatButton()
-    }
-
-    private fun styleRepeatButton() {
-        val pink = ContextCompat.getColor(this, R.color.neon_pink_soft)
-        val white = ContextCompat.getColor(this, R.color.text_primary)
-        val active = repeatMode != Player.REPEAT_MODE_OFF
-        binding.btnRepeatMode.setBackgroundResource(if (active) R.drawable.bg_btn_glass_active else R.drawable.bg_btn_glass)
-        ImageViewCompat.setImageTintList(binding.ivRepeatMode, ColorStateList.valueOf(if (active) pink else white))
-        binding.tvRepeatMode.setTextColor(if (active) pink else white)
-        binding.tvRepeatMode.text = when (repeatMode) {
-            Player.REPEAT_MODE_ONE -> "Lặp: 1 bài"
-            Player.REPEAT_MODE_ALL -> "Lặp: Tất cả"
-            else -> "Lặp: Tắt"
-        }
+        updateSettingsHint()
     }
 
     private fun toggleAudioOnly() {
         isAudioOnly = !isAudioOnly
         controller?.let { applyTrackPreferences(it) }
-        styleAudioOnlyButton()
         applyAudioOnlyVisual()
-    }
-
-    private fun styleAudioOnlyButton() {
-        val pink = ContextCompat.getColor(this, R.color.neon_pink_soft)
-        val white = ContextCompat.getColor(this, R.color.text_primary)
-        binding.btnAudioOnly.setBackgroundResource(if (isAudioOnly) R.drawable.bg_btn_glass_active else R.drawable.bg_btn_glass)
-        ImageViewCompat.setImageTintList(binding.ivAudioOnly, ColorStateList.valueOf(if (isAudioOnly) pink else white))
-        binding.tvAudioOnly.setTextColor(if (isAudioOnly) pink else white)
+        updateSettingsHint()
     }
 
     private fun applyAudioOnlyVisual() {
@@ -1005,11 +1252,11 @@ class MainActivity : AppCompatActivity() {
                 if (which == 0) {
                     selectedSubtitle = null
                     controller?.let { applyTrackPreferences(it) }
-                    styleSubtitleButton()
+                    updateSettingsHint()
                 } else {
                     val chosen = subs[which - 1]
                     selectedSubtitle = chosen
-                    styleSubtitleButton()
+                    updateSettingsHint()
                     reloadCurrentStreamWithSubtitle(stream, chosen)
                 }
             }
@@ -1017,16 +1264,22 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun styleSubtitleButton() {
-        val pink = ContextCompat.getColor(this, R.color.neon_pink_soft)
-        val white = ContextCompat.getColor(this, R.color.text_primary)
-        val active = selectedSubtitle != null
-        binding.btnSubtitles.setBackgroundResource(if (active) R.drawable.bg_btn_glass_active else R.drawable.bg_btn_glass)
-        ImageViewCompat.setImageTintList(binding.ivSubtitles, ColorStateList.valueOf(if (active) pink else white))
-        binding.tvSubtitles.setTextColor(if (active) pink else white)
-        val lang = selectedSubtitle?.languageTag?.substringBefore('-')?.uppercase()
-        binding.tvSubtitles.text = if (lang.isNullOrBlank()) "CC" else "CC: $lang"
+    private fun updateSettingsHint() {
+        val hints = mutableListOf<String>()
+        if (repeatMode == Player.REPEAT_MODE_ONE) hints.add("Lặp 1")
+        if (repeatMode == Player.REPEAT_MODE_ALL) hints.add("Lặp hết")
+        if (isAudioOnly) hints.add("Chỉ nhạc")
+        selectedSubtitle?.let { hints.add("CC:${it.languageTag.substringBefore('-').uppercase()}") }
+        when {
+            sleepAtEndOfVideo -> hints.add("Hẹn: hết bài")
+            sleepUntilMs > 0L -> hints.add("Hẹn: ${formatTimeMs(sleepUntilMs - System.currentTimeMillis())}")
+        }
+        binding.tvActiveSettingsHint.text = hints.joinToString(" • ")
     }
+
+    private fun styleRepeatButton() { updateSettingsHint() }
+    private fun styleSubtitleButton() { updateSettingsHint() }
+    private fun styleSleepTimerButton() { updateSettingsHint() }
 
     private fun buildMediaItemForStream(stream: ExtractedStream, subtitle: SubtitleOption?): MediaItem {
         val itemBuilder = MediaItem.Builder()
@@ -1231,7 +1484,7 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this@MainActivity, "Đã dừng phát theo hẹn giờ", Toast.LENGTH_SHORT).show()
                     break
                 }
-                binding.tvSleepTimer.text = formatTimeMs(remainMs)
+                updateSettingsHint()
                 delay(1000L)
             }
         }
@@ -1247,19 +1500,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun styleSleepTimerButton() {
-        val pink = ContextCompat.getColor(this, R.color.neon_pink_soft)
-        val white = ContextCompat.getColor(this, R.color.text_primary)
-        val active = sleepUntilMs > 0L || sleepAtEndOfVideo
-        binding.btnSleepTimer.setBackgroundResource(if (active) R.drawable.bg_btn_glass_active else R.drawable.bg_btn_glass)
-        ImageViewCompat.setImageTintList(binding.ivSleepTimer, ColorStateList.valueOf(if (active) pink else white))
-        binding.tvSleepTimer.setTextColor(if (active) pink else white)
-        binding.tvSleepTimer.text = when {
-            sleepAtEndOfVideo -> "Hết bài"
-            sleepUntilMs > 0L -> formatTimeMs(sleepUntilMs - System.currentTimeMillis())
-            else -> "Hẹn giờ"
-        }
-    }
 
     private fun styleLikeButton(liked: Boolean) {
         val pink = ContextCompat.getColor(this, R.color.neon_pink_soft)
@@ -1348,7 +1588,7 @@ class MainActivity : AppCompatActivity() {
         styleChip(binding.btnLibDownloads, key == LocalLibrary.KEY_DOWNLOADS)
 
         val list = library.getList(key)
-        libraryAdapter.submitList(list)
+        libraryAdapter.submitGrouped(list, showTime = (key == LocalLibrary.KEY_HISTORY))
         binding.tvLibCount.text = "${list.size} video"
         binding.tvLibEmpty.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
         binding.btnClearHistory.visibility =
@@ -1399,10 +1639,20 @@ class MainActivity : AppCompatActivity() {
         recordEarlySkipIfApplicable(normalizedUrl)
 
         extractJob?.cancel()
+        transitionHideJob?.cancel()
         clearAbRepeat()
         selectedSubtitle = null
-        styleSubtitleButton()
+        selectedQualityLabel = null
+        relatedMorePageIndex = 0
+        currentRelatedItems.clear()
+        sessionPlayedKeys.add(YouTubeUrlUtils.dedupKey(normalizedUrl))
+        updateSettingsHint()
         renderChapters(emptyList())
+
+        val transitionStartMs = System.currentTimeMillis()
+        binding.tvTransitionTitle.text = titleHint.ifBlank { "Đang chuyển video..." }
+        binding.videoTransitionOverlay.alpha = 1f
+        binding.videoTransitionOverlay.visibility = View.VISIBLE
 
         activeVideoUrl = normalizedUrl
         activeVideoTitle = titleHint.ifBlank { "Đang tải..." }
@@ -1436,12 +1686,18 @@ class MainActivity : AppCompatActivity() {
                 updateActionButtons(stream.sourceUrl)
 
                 val currentKey = stream.videoId ?: YouTubeUrlUtils.dedupKey(stream.sourceUrl)
+                sessionPlayedKeys.add(currentKey)
                 val filteredRelated = library.filterFeed(
                     rawItems = stream.related,
                     excludeKey = currentKey,
                     hideRecent24h = true
                 )
-                relatedAdapter.submitList(filteredRelated.items)
+                currentRelatedItems.clear()
+                currentRelatedItems.addAll(filteredRelated.items)
+                relatedAdapter.submitList(currentRelatedItems.toList())
+                if (currentRelatedItems.size < 6) {
+                    loadMoreRelatedVideos()
+                }
 
                 binding.tvStatus.text = stream.title
                 binding.tvPlayerTopTitle.text = stream.title
@@ -1450,6 +1706,15 @@ class MainActivity : AppCompatActivity() {
                 binding.playerMetaRow.visibility = View.VISIBLE
                 renderChapters(stream.chapters)
                 applyAudioOnlyVisual()
+
+                val elapsed = System.currentTimeMillis() - transitionStartMs
+                val waitMore = (550L - elapsed).coerceAtLeast(0L)
+                transitionHideJob = lifecycleScope.launch {
+                    if (waitMore > 0L) delay(waitMore)
+                    binding.videoTransitionOverlay.animate().alpha(0f).setDuration(240L).withEndAction {
+                        binding.videoTransitionOverlay.visibility = View.GONE
+                    }.start()
+                }
 
                 val mediaItem = buildMediaItemForStream(stream, selectedSubtitle)
                 val activeController = controller
@@ -1464,6 +1729,7 @@ class MainActivity : AppCompatActivity() {
                     pendingMediaItem = mediaItem
                 }
             }.onFailure { err ->
+                binding.videoTransitionOverlay.visibility = View.GONE
                 binding.tvStatus.text = "Không tải được video"
                 binding.tvPlayerTopTitle.text = "Lỗi tải video"
                 binding.tvErrorBanner.text = "Lỗi trích xuất: ${err.message ?: "Không rõ nguyên nhân"}"
@@ -1489,9 +1755,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (controller?.isPlaying == true) {
-            enterPip()
-        }
+        // Auto background playback via PlaybackService (PiP only when user taps Pop-up button)
     }
 
     override fun onPictureInPictureModeChanged(
