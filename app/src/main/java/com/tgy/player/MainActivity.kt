@@ -13,7 +13,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -30,6 +32,25 @@ class MainActivity : AppCompatActivity() {
     private var currentSpeed = 1.0f
     private var syncPitch = false
 
+    private val playerListener = object : Player.Listener {
+        override fun onPlayerError(error: PlaybackException) {
+            binding.tvStatus.text = "Lỗi phát [${error.errorCodeName}]: ${error.message}"
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            when (playbackState) {
+                Player.STATE_BUFFERING -> {
+                    val cur = binding.tvStatus.text.toString()
+                    if (!cur.startsWith("Lỗi")) binding.tvStatus.text = "Đang tải luồng video..."
+                }
+                Player.STATE_READY -> {
+                    val title = controller?.mediaMetadata?.title?.toString() ?: "TGY Video"
+                    binding.tvStatus.text = "Đang phát: $title"
+                }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -45,6 +66,7 @@ class MainActivity : AppCompatActivity() {
         controllerFuture = MediaController.Builder(this, sessionToken).buildAsync()
         controllerFuture?.addListener({
             controller = controllerFuture?.get()
+            controller?.addListener(playerListener)
             binding.playerView.player = controller
             applySpeedAndPitch()
         }, MoreExecutors.directExecutor())
@@ -52,6 +74,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        controller?.removeListener(playerListener)
         binding.playerView.player = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
@@ -81,7 +104,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // SeekBar 0..150 -> speed 0.50x .. 2.00x (50 = 1.00x)
         binding.seekSpeed.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 currentSpeed = 0.5f + (progress / 100f)
@@ -117,7 +139,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvStatus.text = "Đang lấy link video..."
         lifecycleScope.launch {
             YouTubeExtractor.extract(url).onSuccess { stream ->
-                binding.tvStatus.text = "Đang phát: ${stream.title}"
+                binding.tvStatus.text = "Đã lấy [${stream.infoText}]: ${stream.title}"
                 val mediaItem = MediaItem.Builder()
                     .setUri(stream.url)
                     .setMediaMetadata(
@@ -133,7 +155,7 @@ class MainActivity : AppCompatActivity() {
                     applySpeedAndPitch()
                 }
             }.onFailure { err ->
-                binding.tvStatus.text = "Lỗi: ${err.message}"
+                binding.tvStatus.text = "Lỗi trích xuất: ${err.message}"
             }
         }
     }
