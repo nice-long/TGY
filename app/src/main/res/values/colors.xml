@@ -1,0 +1,21 @@
+<resources>
+    <color name="bg_deep">#0A0A0F</color>
+    <color name="bg_surface">#151520</color>
+    <color name="bg_surface_elevated">#1D1D2C</color>
+    <color name="bg_nav">#101018</color>
+
+    <color name="neon_pink">#FF3B9A</color>
+    <color name="neon_pink_soft">#FF6EC7</color>
+    <color name="neon_pink_tint">#2EFF3B9A</color>
+    <color name="neon_pink_border">#66FF3B9A</color>
+    <color name="neon_ripple">#3DFF3B9A</color>
+
+    <color name="stroke_subtle">#28283B</color>
+    <color name="stroke_search">#3F294D</color>
+
+    <color name="text_primary">#F5F5FA</color>
+    <color name="text_secondary">#9E9EB8</color>
+    <color name="text_muted">#6D6D8A</color>
+    <color name="nav_inactive">#7E7E9B</color>
+    <color name="danger_soft">#FF6B8A</color>
+</resources>

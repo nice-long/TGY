@@ -1,14 +1,8 @@
-# TGY Player (v1.0.0)
+# TGY Energy Player (v2.1.0)
 
-App Android xem/nghe video YouTube hỗ trợ:
-- Dán link YouTube (hoặc chia sẻ trực tiếp từ app YouTube sang TGY)
-- Phát nền khi tắt màn hình / chuyển app (`PlaybackService`)
-- Cửa sổ nổi / Pop-up (`Picture-in-Picture`)
-- Thanh kéo tốc độ `0.50x – 2.00x` + nút bật/tắt **tăng cao độ theo tốc độ** (`sped-up`)
-
-## Cách build file APK bằng GitHub Actions (trên điện thoại)
-1. Giải nén file `TGY-v1.zip`.
-2. Tạo 1 repository mới trên GitHub (ví dụ: `TGY`).
-3. Upload toàn bộ file/thư mục bên trong (nhớ giữ cả thư mục ẩn `.github/workflows/build-apk.yml`!).
-4. Vào tab **Actions** trên repo GitHub → đợi workflow **Build TGY APK** chạy xong (khoảng 2–4 phút).
-5. Bấm vào lần chạy xanh ✓ → mục **Artifacts** → tải **TGY-debug-apk** → giải nén ra `app-debug.apk` và cài lên máy!
+Giao diện **TGY Energy — Hồng Neon × Đen**:
+- Nền đen sâu (`#0A0A0F`), card tối (`#151520`), điểm nhấn hồng neon (`#FF3B9A`) & trắng bạc (`#F5F5FA`).
+- **Trang chủ:** Header logo tròn viền neon + nhãn `ENERGY`, thanh tìm kiếm viên thuốc (gợi ý dark-mode, nút xóa nhanh, nút làm mới), feed **thumbnail lớn 16:9 bo góc** có nhãn thời lượng đè góc dưới phải.
+- **Đang phát:** Khung player chuẩn `16:9` có đường neon mảnh ngăn cách, hàng nút **Like / Lưu / Tải về / Pop-up** có icon vector sắc nét, khung **Tốc độ & Cao độ** với thanh kéo hồng neon, **5 nút chọn nhanh** (`0.75x`, `1x`, `1.25x`, `1.5x`, `2x`) và công tắc **Sped-up / Nightcore**.
+- **Thư viện:** Chip lọc bo tròn (**Lịch sử, Đã thích, Đã lưu, Đã tải**), đếm số video, nút xóa hết lịch sử có xác nhận.
+- **Tương thích phát:** Bổ sung `media3-exoplayer-hls` (fallback `hlsUrl`), hiển thị lỗi rõ bằng card cảnh báo, kèm sẵn icon mặc định adaptive để build GitHub Actions luôn xanh.

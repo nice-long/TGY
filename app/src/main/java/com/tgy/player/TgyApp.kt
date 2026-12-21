@@ -8,12 +8,13 @@ import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.localization.Localization
 import java.util.concurrent.TimeUnit
 
 class TgyApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        NewPipe.init(OkHttpDownloader())
+        NewPipe.init(OkHttpDownloader(), Localization("vi", "VN"))
     }
 }
 
