@@ -3,7 +3,6 @@ package com.tgy.player
 import android.content.Context
 import org.json.JSONObject
 import kotlin.math.abs
-import kotlin.math.ln
 
 /**
  * Engine gợi ý cục bộ thuần Kotlin (siêu nhẹ, không cần server/model nặng).
@@ -87,7 +86,7 @@ class RecommendationEngine(context: Context) {
         val positive = mutableListOf<String>()
         val negative = mutableListOf<String>()
 
-        val clauses = raw.lowercase().split(Regex("[;,.\n/]+"))
+        val clauses = raw.lowercase().split(Regex("[;,.\\n/]+"))
         for (clause in clauses) {
             val trimmed = clause.trim()
             if (trimmed.isEmpty()) continue
@@ -106,8 +105,8 @@ class RecommendationEngine(context: Context) {
     }
 
     fun extractTerms(title: String): List<String> {
-        val clean = title.lowercase().replace(Regex("[^\p{L}\p{N}\s]"), " ")
-        val words = clean.split(Regex("\s+")).filter { it.length >= 2 && it !in STOP_WORDS }
+        val clean = title.lowercase().replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+        val words = clean.split(Regex("\\s+")).filter { it.length >= 2 && it !in STOP_WORDS }
         val tokens = mutableListOf<String>()
         tokens.addAll(words.take(8))
         // Bigram ngắn giúp giữ cụm như "dark trap", "sped up", "type beat"

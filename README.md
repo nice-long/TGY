@@ -50,3 +50,5 @@ Cập nhật nền móng điều hướng, chống trùng lặp và sửa lỗi 
     - **Prompt gu cá nhân:** nhập tự nhiên kiểu `"Ưu tiên dark trap, remix chill; né ballad, quá ồn"`.
     - **Độ mở rộng gu:** `Bám sát` / `Cân bằng` / `Khám phá rộng`.
     - **Xóa trí nhớ gợi ý** để reset lại gu từ đầu.
+
+- **Bản vá `v2.5.1`:** Sửa lỗi cú pháp Kotlin khi build (`MainActivity.kt` dòng `setMessage` thiếu escape dấu ngoặc kép và `RecommendationEngine.kt` thiếu escape regex `\\p{L}`, `\\p{N}`, `\\s`).

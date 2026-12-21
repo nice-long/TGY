@@ -1198,7 +1198,7 @@ class MainActivity : AppCompatActivity() {
         }
         AlertDialog.Builder(this)
             .setTitle("Prompt gu cá nhân")
-            .setMessage("Ghi tự nhiên kiểu: "Ưu tiên ...; né ..."\nAI nhỏ sẽ tự cộng/trừ điểm video theo prompt này.")
+            .setMessage("Ghi tự nhiên kiểu: \"Ưu tiên ...; né ...\"\nAI nhỏ sẽ tự cộng/trừ điểm video theo prompt này.")
             .setView(input)
             .setPositiveButton("Lưu") { _, _ ->
                 recoEngine.setPrompt(input.text?.toString().orEmpty())
