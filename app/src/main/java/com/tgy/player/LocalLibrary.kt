@@ -12,70 +12,240 @@ class LocalLibrary(context: Context) {
         const val KEY_LIKED = "liked"
         const val KEY_SAVED = "saved"
         const val KEY_DOWNLOADS = "downloads"
+
+        private const val KEY_COOLDOWN_MAP = "watched_cooldown_map"
+        private const val KEY_EARLY_SKIP_MAP = "early_skip_map"
+
+        const val COOLDOWN_MS = 24L * 60L * 60L * 1000L
+        const val EARLY_SKIP_THRESHOLD_MS = 15_000L
+        private const val MAX_LIST_ITEMS = 100
+        private const val MAX_COOLDOWN_ENTRIES = 300
     }
 
     fun getList(key: String): MutableList<VideoCard> {
         val raw = prefs.getString(key, "[]") ?: "[]"
         val arr = runCatching { JSONArray(raw) }.getOrElse { JSONArray() }
         val result = mutableListOf<VideoCard>()
+        val seenKeys = HashSet<String>()
+        var hadDuplicates = false
+
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
+            val rawUrl = obj.optString("url", "")
+            if (rawUrl.isBlank()) {
+                hadDuplicates = true
+                continue
+            }
+            val dedupKey = YouTubeUrlUtils.dedupKey(rawUrl)
+            if (!seenKeys.add(dedupKey)) {
+                hadDuplicates = true
+                continue
+            }
+            val normalizedUrl = YouTubeUrlUtils.normalizeUrl(rawUrl)
+            if (normalizedUrl != rawUrl) hadDuplicates = true
             result.add(
                 VideoCard(
                     title = obj.optString("title", "Video"),
-                    url = obj.optString("url", ""),
+                    url = normalizedUrl,
                     channel = obj.optString("channel", ""),
                     thumbnailUrl = obj.optString("thumbnailUrl", ""),
-                    durationSec = obj.optLong("durationSec", -1L)
+                    durationSec = obj.optLong("durationSec", -1L),
+                    lastWatchedAt = obj.optLong("lastWatchedAt", 0L)
                 )
             )
+        }
+
+        if (hadDuplicates) {
+            saveList(key, result)
         }
         return result
     }
 
     private fun saveList(key: String, items: List<VideoCard>) {
         val arr = JSONArray()
-        items.take(100).forEach { item ->
+        items.take(MAX_LIST_ITEMS).forEach { item ->
             val obj = JSONObject()
                 .put("title", item.title)
-                .put("url", item.url)
+                .put("url", YouTubeUrlUtils.normalizeUrl(item.url))
                 .put("channel", item.channel)
                 .put("thumbnailUrl", item.thumbnailUrl)
                 .put("durationSec", item.durationSec)
+                .put("lastWatchedAt", item.lastWatchedAt)
             arr.put(obj)
         }
         prefs.edit().putString(key, arr.toString()).apply()
     }
 
-    fun addToHistory(item: VideoCard) {
+    fun addToHistory(item: VideoCard, nowMs: Long = System.currentTimeMillis()) {
+        val normalizedUrl = YouTubeUrlUtils.normalizeUrl(item.url)
+        val key = YouTubeUrlUtils.dedupKey(normalizedUrl)
         val list = getList(KEY_HISTORY)
-        list.removeAll { it.url == item.url }
-        list.add(0, item)
+        list.removeAll { YouTubeUrlUtils.dedupKey(it.url) == key }
+        list.add(0, item.copy(url = normalizedUrl, lastWatchedAt = nowMs))
         saveList(KEY_HISTORY, list)
+        markWatched(normalizedUrl, nowMs)
     }
 
     fun addToDownloads(item: VideoCard) {
+        val normalizedUrl = YouTubeUrlUtils.normalizeUrl(item.url)
+        val key = YouTubeUrlUtils.dedupKey(normalizedUrl)
         val list = getList(KEY_DOWNLOADS)
-        list.removeAll { it.url == item.url }
-        list.add(0, item)
+        list.removeAll { YouTubeUrlUtils.dedupKey(it.url) == key }
+        list.add(0, item.copy(url = normalizedUrl))
         saveList(KEY_DOWNLOADS, list)
     }
 
     fun clearKey(key: String) {
-        prefs.edit().putString(key, "[]").apply()
+        if (key == KEY_HISTORY) {
+            prefs.edit()
+                .putString(KEY_HISTORY, "[]")
+                .putString(KEY_COOLDOWN_MAP, "{}")
+                .putString(KEY_EARLY_SKIP_MAP, "{}")
+                .apply()
+        } else {
+            prefs.edit().putString(key, "[]").apply()
+        }
     }
 
     fun contains(key: String, url: String): Boolean {
-        return getList(key).any { it.url == url }
+        val targetKey = YouTubeUrlUtils.dedupKey(url)
+        return getList(key).any { YouTubeUrlUtils.dedupKey(it.url) == targetKey }
     }
 
     fun toggle(key: String, item: VideoCard): Boolean {
+        val normalizedUrl = YouTubeUrlUtils.normalizeUrl(item.url)
+        val targetKey = YouTubeUrlUtils.dedupKey(normalizedUrl)
         val list = getList(key)
-        val existed = list.removeAll { it.url == item.url }
+        val existed = list.removeAll { YouTubeUrlUtils.dedupKey(it.url) == targetKey }
         if (!existed) {
-            list.add(0, item)
+            list.add(0, item.copy(url = normalizedUrl))
         }
         saveList(key, list)
         return !existed
+    }
+
+    private fun readTimestampMap(prefKey: String, nowMs: Long): MutableMap<String, Long> {
+        val raw = prefs.getString(prefKey, "{}") ?: "{}"
+        val obj = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+        val map = mutableMapOf<String, Long>()
+        var dirty = false
+        val iter = obj.keys()
+        while (iter.hasNext()) {
+            val k = iter.next()
+            val ts = obj.optLong(k, 0L)
+            if (ts > 0L && nowMs - ts < COOLDOWN_MS) {
+                map[k] = ts
+            } else {
+                dirty = true
+            }
+        }
+        if (dirty) {
+            writeTimestampMap(prefKey, map)
+        }
+        return map
+    }
+
+    private fun writeTimestampMap(prefKey: String, map: Map<String, Long>) {
+        val sorted = if (map.size > MAX_COOLDOWN_ENTRIES) {
+            map.entries.sortedByDescending { it.value }.take(MAX_COOLDOWN_ENTRIES)
+        } else {
+            map.entries
+        }
+        val obj = JSONObject()
+        for ((k, v) in sorted) {
+            obj.put(k, v)
+        }
+        prefs.edit().putString(prefKey, obj.toString()).apply()
+    }
+
+    fun markWatched(url: String, nowMs: Long = System.currentTimeMillis()) {
+        val key = YouTubeUrlUtils.dedupKey(url)
+        if (key.isBlank()) return
+        val map = readTimestampMap(KEY_COOLDOWN_MAP, nowMs)
+        map[key] = nowMs
+        writeTimestampMap(KEY_COOLDOWN_MAP, map)
+    }
+
+    fun markEarlySkip(url: String, nowMs: Long = System.currentTimeMillis()) {
+        val key = YouTubeUrlUtils.dedupKey(url)
+        if (key.isBlank()) return
+        val skipMap = readTimestampMap(KEY_EARLY_SKIP_MAP, nowMs)
+        skipMap[key] = nowMs
+        writeTimestampMap(KEY_EARLY_SKIP_MAP, skipMap)
+        markWatched(url, nowMs)
+    }
+
+    fun getActiveHiddenKeys(nowMs: Long = System.currentTimeMillis()): Set<String> {
+        val hidden = HashSet<String>()
+        hidden.addAll(readTimestampMap(KEY_COOLDOWN_MAP, nowMs).keys)
+        hidden.addAll(readTimestampMap(KEY_EARLY_SKIP_MAP, nowMs).keys)
+        // Bảo đảm lịch sử cũ có lastWatchedAt trong 24h cũng được tính nhất quán
+        for (card in getList(KEY_HISTORY)) {
+            if (card.lastWatchedAt > 0L && nowMs - card.lastWatchedAt < COOLDOWN_MS) {
+                hidden.add(YouTubeUrlUtils.dedupKey(card.url))
+            }
+        }
+        return hidden
+    }
+
+    /**
+     * Lọc trùng Tầng 1 (11 ký tự Video ID) + Tầng 3 (ẩn video đã xem/skip trong 24h qua).
+     * Nếu sessionShownKeys không rỗng (khi Refresh Trang chủ), video chưa hiện lượt trước
+     * sẽ được đẩy lên trên để tránh lặp cảm giác cũ khi làm mới.
+     */
+    fun filterFeed(
+        rawItems: List<VideoCard>,
+        excludeKey: String? = null,
+        hideRecent24h: Boolean = false,
+        sessionShownKeys: Set<String> = emptySet(),
+        nowMs: Long = System.currentTimeMillis()
+    ): FeedFilterResult {
+        val seen = HashSet<String>()
+        val deduped = ArrayList<VideoCard>(rawItems.size)
+        var removedDup = 0
+
+        for (item in rawItems) {
+            if (item.url.isBlank()) {
+                removedDup++
+                continue
+            }
+            val key = YouTubeUrlUtils.dedupKey(item.url)
+            if (excludeKey != null && key == excludeKey) {
+                removedDup++
+                continue
+            }
+            if (!seen.add(key)) {
+                removedDup++
+                continue
+            }
+            deduped.add(item.copy(url = YouTubeUrlUtils.normalizeUrl(item.url)))
+        }
+
+        val hiddenKeys = if (hideRecent24h) getActiveHiddenKeys(nowMs) else emptySet()
+        var hiddenCount = 0
+        val afterCooldown = if (hiddenKeys.isEmpty()) {
+            deduped
+        } else {
+            deduped.filter { card ->
+                val hide = YouTubeUrlUtils.dedupKey(card.url) in hiddenKeys
+                if (hide) hiddenCount++
+                !hide
+            }
+        }
+
+        val ordered = if (sessionShownKeys.isEmpty()) {
+            afterCooldown
+        } else {
+            val (seenBefore, fresh) = afterCooldown.partition {
+                YouTubeUrlUtils.dedupKey(it.url) in sessionShownKeys
+            }
+            fresh + seenBefore
+        }
+
+        return FeedFilterResult(
+            items = ordered,
+            hiddenCount = hiddenCount,
+            removedDuplicateCount = removedDup
+        )
     }
 }

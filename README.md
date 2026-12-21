@@ -1,8 +1,34 @@
-# TGY Energy Player (v2.1.0)
+# TGY Energy Player (v2.3.0 — Đợt 2)
 
-Giao diện **TGY Energy — Hồng Neon × Đen**:
-- Nền đen sâu (`#0A0A0F`), card tối (`#151520`), điểm nhấn hồng neon (`#FF3B9A`) & trắng bạc (`#F5F5FA`).
-- **Trang chủ:** Header logo tròn viền neon + nhãn `ENERGY`, thanh tìm kiếm viên thuốc (gợi ý dark-mode, nút xóa nhanh, nút làm mới), feed **thumbnail lớn 16:9 bo góc** có nhãn thời lượng đè góc dưới phải.
-- **Đang phát:** Khung player chuẩn `16:9` có đường neon mảnh ngăn cách, hàng nút **Like / Lưu / Tải về / Pop-up** có icon vector sắc nét, khung **Tốc độ & Cao độ** với thanh kéo hồng neon, **5 nút chọn nhanh** (`0.75x`, `1x`, `1.25x`, `1.5x`, `2x`) và công tắc **Sped-up / Nightcore**.
-- **Thư viện:** Chip lọc bo tròn (**Lịch sử, Đã thích, Đã lưu, Đã tải**), đếm số video, nút xóa hết lịch sử có xác nhận.
-- **Tương thích phát:** Bổ sung `media3-exoplayer-hls` (fallback `hlsUrl`), hiển thị lỗi rõ bằng card cảnh báo, kèm sẵn icon mặc định adaptive để build GitHub Actions luôn xanh.
+Cập nhật nền móng điều hướng, chống trùng lặp và sửa lỗi build từ `v2.1.0`:
+
+- **Sửa lỗi build & nền:**
+  - Sửa lỗi dấu ngoặc kép chưa escape quanh `$input` trong `MainActivity.kt` (gây fail compile).
+  - Hủy `Job` cũ (`homeLoadJob`, `extractJob`, `suggestionJob`) để tránh ghi đè UI hoặc bật dropdown gợi ý trễ.
+  - Lưu kèm `durationSec` trong Lịch sử / Đã thích / Đã lưu / Đã tải.
+  - Bóc đúng URL YouTube từ văn bản chia sẻ (`Intent.ACTION_SEND`) và bổ sung `setIntent(intent)` trong `onNewIntent`.
+  - Hỗ trợ `enableEdgeToEdge()` (`androidx.activity:activity:1.9.3`) + `WindowInsetsCompat` (`systemBars`, `displayCutout`, `ime`) chuẩn `targetSdk 35`.
+  - Giữ hàng đợi `pendingMediaItem` nếu luồng video trích xuất xong trước khi `MediaController` kịp gắn.
+- **Chống trùng lặp Tầng 1 + Tầng 3 (`YouTubeUrlUtils.kt` & `LocalLibrary.kt`):**
+  - Chuẩn hóa mã 11 ký tự Video ID cho `watch?v=`, `youtu.be/`, `/shorts/`, `/live/`, `/embed/`, `/v/`, `/e/`.
+  - Tự gộp bản trùng cũ trong `SharedPreferences` khi đọc danh sách.
+  - **Ẩn video đã xem / skip sớm (< 15 giây) trong vòng 24 giờ** trên Đề xuất Trang chủ và Video liên quan; giữ nguyên kết quả Tìm kiếm & Thư viện (chỉ lọc trùng ID).
+  - Khi bấm Làm mới Đề xuất, xoay vòng đẩy video chưa hiện trong phiên lên đầu.
+- **Điều hướng hoàn chỉnh:**
+  - Ngăn xếp `backStack` (tối đa 25 bước) dùng chung cho nút `<` trên header/top-bar và nút/cử chỉ Back Android, lưu kèm cache danh sách & vị trí cuộn.
+  - Quay lại từ Video B về Video A sẽ **tự phát lại Video A ngay**.
+  - **Nút Home:** Đang ở tab khác thì quay về Trang chủ giữ nguyên cuộn; đang ở Trang chủ thì **lần 1 cuộn về đầu, lần 2 mới Refresh**; nhấn giữ Home hoặc bấm **nút Làm mới góc phải** sẽ Refresh ngay.
+  - **Chữ X thanh tìm kiếm:** Xóa chữ, hủy gợi ý đang chạy, giữ bàn phím mở để gõ từ mới ngay.
+
+- **Icon & logo mới (`v2.2.1`):**
+  - Chuyển đổi ảnh gốc sang bộ PNG chuẩn đầy đủ 5 mức mật độ (`mdpi` → `xxxhdpi`) cho `ic_launcher`, `ic_launcher_round`, và `ic_launcher_foreground` (căn khung safe-zone `adaptive-icon` 65% để không cắt mất sừng/mặt nhân vật và chữ `TGY ENERGY`).
+  - Logo tròn header trong app dùng `drawable-nodpi/logo_tgy_header.png` sắc nét, lấp đầy viền hồng neon.
+  - Gỡ bỏ `drawable/ic_launcher_fg.xml` mặc định cũ.
+
+- **Đợt 2 — Công cụ phát nâng cao (`v2.3.0`):**
+  - **Lặp (Repeat):** chuyển nhanh `Tắt` / `1 bài` / `Tất cả` (`Player.REPEAT_MODE_*`).
+  - **Lặp đoạn A–B:** đặt mốc `A`, mốc `B`, nút `Xóa A–B` (tự tua về `A` khi chạm `B`, tự xóa khi đổi video).
+  - **Phụ đề (CC):** lấy từ `StreamInfo.getSubtitles()`, **mặc định tắt**, bấm `CC` để chọn ngôn ngữ.
+  - **Chương video (Chapters):** lấy từ `StreamInfo.getStreamSegments()`, hiện dải chip cuộn ngang (tự ẩn khi video không có chương), bấm để tua thẳng.
+  - **Chế độ Chỉ âm thanh (`Chỉ nhạc`):** tắt track video (`TRACK_TYPE_VIDEO`) trực tiếp trên cùng luồng, không cần tải lại stream.
+  - **Hẹn giờ tắt (`Sleep Timer`):** `15 / 30 / 45 / 60 phút` / `Hết video này` / `Tắt hẹn giờ`, đếm ngược ngay trên nút và dừng hẳn khi hết giờ.
