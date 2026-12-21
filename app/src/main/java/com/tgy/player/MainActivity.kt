@@ -84,6 +84,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var library: LocalLibrary
+    private lateinit var recoEngine: RecommendationEngine
 
     private lateinit var homeAdapter: VideoAdapter
     private lateinit var relatedAdapter: VideoAdapter
@@ -203,6 +204,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         library = LocalLibrary(this)
+        recoEngine = RecommendationEngine(this)
 
         setupWindowInsets()
         setupLists()
@@ -577,13 +579,13 @@ class MainActivity : AppCompatActivity() {
             val suffix = listOf("remix", "mix", "2026", "live", "playlist")[homeMorePageIndex % 5]
             "$lastSearchQuery $suffix"
         } else {
-            fallbackQueries[homeMorePageIndex % fallbackQueries.size]
+            recoEngine.nextDiscoveryQuery(homeMorePageIndex, fallbackQueries)
         }
         homeMorePageIndex++
         lifecycleScope.launch {
             YouTubeExtractor.search(query).onSuccess { list ->
                 val filtered = library.filterFeed(list, hideRecent24h = false)
-                val fresh = filtered.items.filter { existingKeys.add(YouTubeUrlUtils.dedupKey(it.url)) }
+                val fresh = recoEngine.rankCandidates(filtered.items.filter { existingKeys.add(YouTubeUrlUtils.dedupKey(it.url)) }, homeMorePageIndex)
                 if (fresh.isNotEmpty()) {
                     homeAdapter.appendItems(fresh)
                     if (isHomeSearchMode) {
@@ -605,9 +607,8 @@ class MainActivity : AppCompatActivity() {
         if (!excludeKey.isNullOrBlank()) existingKeys.add(excludeKey)
 
         val query = when {
-            stream != null && relatedMorePageIndex % 3 == 0 && stream.channel.isNotBlank() -> stream.channel
-            stream != null && relatedMorePageIndex % 3 == 1 && stream.title.isNotBlank() ->
-                stream.title.split(" ").take(3).joinToString(" ")
+            relatedMorePageIndex % 2 == 0 -> recoEngine.nextDiscoveryQuery(relatedMorePageIndex, fallbackQueries)
+            stream != null && stream.channel.isNotBlank() -> stream.channel
             else -> fallbackQueries[relatedMorePageIndex % fallbackQueries.size]
         }
         relatedMorePageIndex++
@@ -928,10 +929,13 @@ class MainActivity : AppCompatActivity() {
 
         homeLoadJob = lifecycleScope.launch {
             YouTubeExtractor.trending().onSuccess { rawItems ->
-                val filtered = library.filterFeed(
+                val filteredRaw = library.filterFeed(
                     rawItems = rawItems,
                     hideRecent24h = true,
                     sessionShownKeys = if (isRefresh) sessionShownTrendingKeys else emptySet()
+                )
+                val filtered = filteredRaw.copy(
+                    items = recoEngine.rankCandidates(filteredRaw.items, if (isRefresh) 1 else 0)
                 )
                 sessionShownTrendingKeys.clear()
                 for (card in filtered.items) {
@@ -1020,6 +1024,7 @@ class MainActivity : AppCompatActivity() {
                 durationSec = stream.durationSec
             )
             val liked = library.toggle(LocalLibrary.KEY_LIKED, card)
+            if (liked) recoEngine.recordPositiveSignal(card, 3.0f)
             styleLikeButton(liked)
             Toast.makeText(this, if (liked) "Đã thêm vào Đã thích" else "Đã bỏ thích", Toast.LENGTH_SHORT).show()
         }
@@ -1034,6 +1039,7 @@ class MainActivity : AppCompatActivity() {
                 durationSec = stream.durationSec
             )
             val saved = library.toggle(LocalLibrary.KEY_SAVED, card)
+            if (saved) recoEngine.recordPositiveSignal(card, 2.5f)
             styleSaveButton(saved)
             Toast.makeText(this, if (saved) "Đã lưu vào Thư viện" else "Đã bỏ lưu", Toast.LENGTH_SHORT).show()
         }
@@ -1121,12 +1127,14 @@ class MainActivity : AppCompatActivity() {
         }
         val qualText = selectedQualityLabel ?: currentStream?.infoText ?: "Tự động"
 
+        val aiModeText = recoEngine.getExploreModeLabel()
         val items = arrayOf(
             "Độ phân giải: $qualText",
             "Chế độ lặp: $repeatText",
             "Phụ đề (CC): $subText",
             "Chỉ nhạc (tắt hình): $audioText",
-            "Hẹn giờ tắt: $sleepText"
+            "Hẹn giờ tắt: $sleepText",
+            "Gợi ý AI & Prompt gu ($aiModeText)"
         )
         AlertDialog.Builder(this)
             .setTitle("Cài đặt video")
@@ -1140,9 +1148,85 @@ class MainActivity : AppCompatActivity() {
                     2 -> showSubtitlesDialog()
                     3 -> toggleAudioOnly()
                     4 -> showSleepTimerDialog()
+                    5 -> showAiRecommendationDialog()
                 }
             }
             .setNegativeButton("Đóng", null)
+            .show()
+    }
+
+    private fun showAiRecommendationDialog() {
+        val currentMode = recoEngine.getExploreModeLabel()
+        val currentPrompt = recoEngine.getPrompt().ifBlank { "(Chưa nhập)" }
+        val options = arrayOf(
+            "Nhập Prompt gu cá nhân",
+            "Độ mở rộng gu: $currentMode",
+            "Xem thống kê trí nhớ AI",
+            "Xóa trí nhớ gợi ý"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Gợi ý AI cục bộ")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> showTastePromptDialog()
+                    1 -> showExploreModeDialog()
+                    2 -> Toast.makeText(this, "${recoEngine.statsSummary()}\nPrompt: $currentPrompt", Toast.LENGTH_LONG).show()
+                    3 -> {
+                        AlertDialog.Builder(this)
+                            .setTitle("Xóa trí nhớ gợi ý?")
+                            .setMessage("Toàn bộ điểm sở thích, từ khóa bắc cầu và prompt gu cá nhân sẽ được đặt lại từ đầu.")
+                            .setPositiveButton("Xóa") { _, _ ->
+                                recoEngine.resetMemory()
+                                Toast.makeText(this, "Đã reset trí nhớ gợi ý AI", Toast.LENGTH_SHORT).show()
+                            }
+                            .setNegativeButton("Hủy", null)
+                            .show()
+                    }
+                }
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
+    }
+
+    private fun showTastePromptDialog() {
+        val input = android.widget.EditText(this).apply {
+            setText(recoEngine.getPrompt())
+            hint = "VD: Ưu tiên dark trap, remix chill; né ballad, quá ồn"
+            minLines = 2
+            maxLines = 4
+            setPadding(36, 28, 36, 28)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Prompt gu cá nhân")
+            .setMessage("Ghi tự nhiên kiểu: "Ưu tiên ...; né ..."\nAI nhỏ sẽ tự cộng/trừ điểm video theo prompt này.")
+            .setView(input)
+            .setPositiveButton("Lưu") { _, _ ->
+                recoEngine.setPrompt(input.text?.toString().orEmpty())
+                val (pos, neg) = recoEngine.parsePrompt()
+                Toast.makeText(
+                    this,
+                    "Đã lưu (+${pos.size} ưu tiên, -${neg.size} tránh)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
+    }
+
+    private fun showExploreModeDialog() {
+        val labels = arrayOf(
+            "Bám sát (ít lệch khỏi gu cũ)",
+            "Cân bằng (gợi ý + khám phá nhẹ)",
+            "Khám phá rộng (ưu tiên nhánh mới)"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Độ mở rộng gu")
+            .setSingleChoiceItems(labels, recoEngine.getExploreMode()) { dialog, which ->
+                dialog.dismiss()
+                recoEngine.setExploreMode(which)
+                Toast.makeText(this, "Đã chuyển sang: ${recoEngine.getExploreModeLabel(which)}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Hủy", null)
             .show()
     }
 
@@ -1628,6 +1712,7 @@ class MainActivity : AppCompatActivity() {
             posMs < LocalLibrary.EARLY_SKIP_THRESHOLD_MS
         ) {
             library.markEarlySkip(prevUrl)
+            recoEngine.recordEarlySkip(activeVideoTitle, currentStream?.channel.orEmpty())
         }
     }
 
@@ -1692,8 +1777,10 @@ class MainActivity : AppCompatActivity() {
                     excludeKey = currentKey,
                     hideRecent24h = true
                 )
+                recoEngine.recordVideoOpened(card, stream.related)
+                val rankedRelated = recoEngine.rankCandidates(filteredRelated.items, currentRelatedItems.size)
                 currentRelatedItems.clear()
-                currentRelatedItems.addAll(filteredRelated.items)
+                currentRelatedItems.addAll(rankedRelated)
                 relatedAdapter.submitList(currentRelatedItems.toList())
                 if (currentRelatedItems.size < 6) {
                     loadMoreRelatedVideos()

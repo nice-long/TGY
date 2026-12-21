@@ -42,3 +42,11 @@ Cập nhật nền móng điều hướng, chống trùng lặp và sửa lỗi 
   - **Double-tap tua 10 giây** bên trái (`« -10s`) / phải (`+10s »`) có cộng dồn.
   - **Đề xuất & Trang chủ vô hạn** (tự tải thêm + fallback khi hết video liên quan).
   - **Tự động phát video tiếp theo** khi hết video (trừ khi bật Hẹn giờ hết bài hoặc Lặp 1 bài).
+
+- **Nâng cấp `v2.5.0` — Con AI gợi ý cục bộ (thuần Kotlin, siêu nhẹ):**
+  - Tự học hành vi xem, `Like`, `Lưu`, và `Bỏ qua sớm (<15s)`.
+  - Học **từ khóa bắc cầu** từ danh sách liên quan để đề xuất video **khác từ khóa chính** nhưng vẫn đúng gu.
+  - Thêm mục **⚙️ Cài đặt video → Gợi ý AI & Prompt gu**:
+    - **Prompt gu cá nhân:** nhập tự nhiên kiểu `"Ưu tiên dark trap, remix chill; né ballad, quá ồn"`.
+    - **Độ mở rộng gu:** `Bám sát` / `Cân bằng` / `Khám phá rộng`.
+    - **Xóa trí nhớ gợi ý** để reset lại gu từ đầu.
