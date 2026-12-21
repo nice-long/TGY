@@ -275,10 +275,10 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        binding.tvHomeStatus.text = "Đang tìm "$input"..."
+        binding.tvHomeStatus.text = "Đang tìm \"$input\"..."
         lifecycleScope.launch {
             YouTubeExtractor.search(input).onSuccess { items ->
-                binding.tvHomeStatus.text = "Kết quả cho "$input" (${items.size})"
+                binding.tvHomeStatus.text = "Kết quả cho \"$input\" (${items.size})"
                 homeAdapter.submitList(items)
             }.onFailure { err ->
                 binding.tvHomeStatus.text = "Lỗi tìm kiếm: ${err.message}"
