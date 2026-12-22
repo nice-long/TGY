@@ -35,7 +35,7 @@ class LibraryAdapter(
     companion object {
         private const val TYPE_HEADER = 0
         private const val TYPE_ITEM = 1
-        private val thumbCache = object : LruCache<String, Bitmap>(48) {}
+        private val thumbCache get() = Images.cache
 
         private fun startOfDayMs(timeMs: Long): Long {
             val cal = Calendar.getInstance()
@@ -143,7 +143,7 @@ class LibraryAdapter(
                 holder.ivThumb.setImageDrawable(null)
                 scope.launch {
                     val bmp = runCatching {
-                        URL(thumbUrl).openStream().use { BitmapFactory.decodeStream(it) }
+                        Images.download(thumbUrl, 480)
                     }.getOrNull()
                     if (bmp != null) {
                         thumbCache.put(thumbUrl, bmp)

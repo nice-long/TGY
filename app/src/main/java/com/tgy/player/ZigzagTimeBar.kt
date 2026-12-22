@@ -53,7 +53,7 @@ class ZigzagTimeBar @JvmOverloads constructor(
         strokeWidth = 2.2f * density
         strokeJoin = Paint.Join.MITER
         strokeCap = Paint.Cap.SQUARE
-        color = Color.parseColor("#77FF6EC7")
+        color = Color.WHITE
     }
 
     private val playedGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

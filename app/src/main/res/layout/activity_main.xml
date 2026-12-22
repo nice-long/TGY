@@ -284,6 +284,130 @@
         </LinearLayout>
 
         <!-- ================= TAB 2: ĐANG PHÁT ================= -->
+
+        <!-- ================= TAB SHORTS (VERTICAL TIKTOK FEED) ================= -->
+        <FrameLayout
+            android:id="@+id/tabShorts"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#000000"
+            android:visibility="gone">
+
+            <androidx.viewpager2.widget.ViewPager2
+                android:id="@+id/vpShorts"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="vertical" />
+
+            <!-- Thanh chọn chủ đề Shorts ở trên cùng -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingHorizontal="12dp"
+                android:paddingTop="14dp"
+                android:paddingBottom="10dp"
+                android:background="#55000000">
+
+                <HorizontalScrollView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/chipShortsForYou"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:layout_marginEnd="6dp"
+                            android:paddingHorizontal="13dp"
+                            android:gravity="center"
+                            android:background="@drawable/bg_chip_active"
+                            android:text="Đề xuất"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp"
+                            android:textStyle="bold"
+                            android:clickable="true"
+                            android:focusable="true" />
+
+                        <TextView
+                            android:id="@+id/chipShortsFun"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:layout_marginEnd="6dp"
+                            android:paddingHorizontal="13dp"
+                            android:gravity="center"
+                            android:background="@drawable/bg_chip_inactive"
+                            android:text="Giải trí"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp"
+                            android:textStyle="bold"
+                            android:clickable="true"
+                            android:focusable="true" />
+
+                        <TextView
+                            android:id="@+id/chipShortsMusic"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:layout_marginEnd="6dp"
+                            android:paddingHorizontal="13dp"
+                            android:gravity="center"
+                            android:background="@drawable/bg_chip_inactive"
+                            android:text="Nhạc"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp"
+                            android:textStyle="bold"
+                            android:clickable="true"
+                            android:focusable="true" />
+
+                        <TextView
+                            android:id="@+id/chipShortsStudy"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:paddingHorizontal="13dp"
+                            android:gravity="center"
+                            android:background="@drawable/bg_chip_inactive"
+                            android:text="Học tập"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp"
+                            android:textStyle="bold"
+                            android:clickable="true"
+                            android:focusable="true" />
+                    </LinearLayout>
+                </HorizontalScrollView>
+
+                <ImageView
+                    android:id="@+id/btnRefreshShorts"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="8dp"
+                    android:padding="7dp"
+                    android:src="@drawable/ic_refresh"
+                    app:tint="#FFFFFF"
+                    android:background="@drawable/bg_btn_glass"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:contentDescription="Làm mới Shorts" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvShortsStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:text="Đang tải Shorts..."
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:visibility="gone" />
+        </FrameLayout>
+
         <LinearLayout
             android:id="@+id/tabPlayer"
             android:layout_width="match_parent"
@@ -340,7 +464,9 @@
                     android:layout_height="match_parent"
                     android:background="#000000"
                     app:use_controller="true"
+                    app:surface_type="texture_view"
                     app:resize_mode="fit"
+                    app:show_buffering="always"
                     app:controller_layout_id="@layout/exo_player_control_view" />
 
                 <LinearLayout
@@ -432,7 +558,7 @@
                         android:layout_width="34dp"
                         android:layout_height="34dp"
                         android:indeterminate="true"
-                        android:indeterminateTint="@color/neon_pink_soft" />
+                        android:indeterminateTint="#FFFFFF" />
 
                     <TextView
                         android:id="@+id/tvTransitionTitle"
@@ -1121,14 +1247,14 @@
                         android:orientation="horizontal">
 
                         <TextView
-                            android:id="@+id/btnLibHistory"
+                            android:id="@+id/btnSecLibrary"
                             android:layout_width="wrap_content"
                             android:layout_height="36dp"
                             android:layout_marginEnd="8dp"
                             android:paddingHorizontal="16dp"
                             android:gravity="center"
                             android:background="@drawable/bg_chip_active"
-                            android:text="Lịch sử"
+                            android:text="Thư viện"
                             android:textColor="#FFFFFF"
                             android:textSize="12.5sp"
                             android:textStyle="bold"
@@ -1136,16 +1262,75 @@
                             android:focusable="true" />
 
                         <TextView
-                            android:id="@+id/btnLibLiked"
+                            android:id="@+id/btnLibLocalMusic"
                             android:layout_width="wrap_content"
                             android:layout_height="36dp"
                             android:layout_marginEnd="8dp"
                             android:paddingHorizontal="16dp"
                             android:gravity="center"
                             android:background="@drawable/bg_chip_inactive"
-                            android:text="Đã thích"
+                            android:text="Music Local"
                             android:textColor="@color/text_secondary"
                             android:textSize="12.5sp"
+                            android:textStyle="bold"
+                            android:clickable="true"
+                            android:focusable="true" />
+
+                        <TextView
+                            android:id="@+id/btnLibHistory"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:paddingHorizontal="16dp"
+                            android:gravity="center"
+                            android:background="@drawable/bg_chip_inactive"
+                            android:text="Lịch sử video"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold"
+                            android:clickable="true"
+                            android:focusable="true" />
+                    </LinearLayout>
+                </HorizontalScrollView>
+
+                <!-- Nhóm con của Thư viện: Playlist / Đã thích / Đã lưu / Đã tải -->
+                <HorizontalScrollView
+                    android:id="@+id/libSubChipsRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/btnLibPlaylists"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:layout_marginEnd="8dp"
+                            android:paddingHorizontal="14dp"
+                            android:gravity="center"
+                            android:background="@drawable/bg_chip_inactive"
+                            android:text="Playlist"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp"
+                            android:textStyle="bold"
+                            android:clickable="true"
+                            android:focusable="true" />
+
+                        <TextView
+                            android:id="@+id/btnLibLiked"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:layout_marginEnd="8dp"
+                            android:paddingHorizontal="14dp"
+                            android:gravity="center"
+                            android:background="@drawable/bg_chip_active"
+                            android:text="Đã thích"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp"
                             android:textStyle="bold"
                             android:clickable="true"
                             android:focusable="true" />
@@ -1153,14 +1338,14 @@
                         <TextView
                             android:id="@+id/btnLibSaved"
                             android:layout_width="wrap_content"
-                            android:layout_height="36dp"
+                            android:layout_height="32dp"
                             android:layout_marginEnd="8dp"
-                            android:paddingHorizontal="16dp"
+                            android:paddingHorizontal="14dp"
                             android:gravity="center"
                             android:background="@drawable/bg_chip_inactive"
                             android:text="Đã lưu"
                             android:textColor="@color/text_secondary"
-                            android:textSize="12.5sp"
+                            android:textSize="12sp"
                             android:textStyle="bold"
                             android:clickable="true"
                             android:focusable="true" />
@@ -1168,13 +1353,13 @@
                         <TextView
                             android:id="@+id/btnLibDownloads"
                             android:layout_width="wrap_content"
-                            android:layout_height="36dp"
-                            android:paddingHorizontal="16dp"
+                            android:layout_height="32dp"
+                            android:paddingHorizontal="14dp"
                             android:gravity="center"
                             android:background="@drawable/bg_chip_inactive"
                             android:text="Đã tải"
                             android:textColor="@color/text_secondary"
-                            android:textSize="12.5sp"
+                            android:textSize="12sp"
                             android:textStyle="bold"
                             android:clickable="true"
                             android:focusable="true" />
@@ -1200,6 +1385,22 @@
                     android:text="0 video"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/btnCreatePlaylist"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginEnd="6dp"
+                    android:gravity="center"
+                    android:paddingHorizontal="10dp"
+                    android:background="@drawable/bg_btn_glass"
+                    android:text="+ Playlist"
+                    android:textColor="@color/text_primary"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold"
+                    android:visibility="gone"
+                    android:clickable="true"
+                    android:focusable="true" />
 
                 <LinearLayout
                     android:id="@+id/btnClearHistory"
@@ -1330,6 +1531,42 @@
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/navShorts"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true">
+
+            <FrameLayout
+                android:id="@+id/pillShorts"
+                android:layout_width="56dp"
+                android:layout_height="30dp"
+                android:background="@android:color/transparent">
+
+                <ImageView
+                    android:id="@+id/ivNavShorts"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_sparkle"
+                    app:tint="@color/nav_inactive"
+                    android:contentDescription="Shorts" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/tvNavShorts"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="Shorts"
+                android:textColor="@color/nav_inactive"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <LinearLayout
             android:id="@+id/navPlayer"
             android:layout_width="0dp"
             android:layout_height="match_parent"
@@ -1402,13 +1639,6 @@
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>
-
-    <com.tgy.player.TabTransitionOverlay
-        android:id="@+id/tabTransitionOverlay"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:elevation="30dp"
-        android:visibility="gone" />
 
     <com.tgy.player.LaunchSplashView
         android:id="@+id/launchSplashView"

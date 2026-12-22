@@ -58,3 +58,22 @@ Cập nhật nền móng điều hướng, chống trùng lặp và sửa lỗi 
   - Sửa nút `<` trên Trang chủ (`btnBackHome`) chỉ lùi trong lịch sử Trang chủ/Tìm kiếm (`homeBackStack`), không nhảy ngược về Player; `restoreScreenState` không tải lại (`loadAndPlay`) nếu video đó đang phát.
   - Thêm hỗ trợ **Video Live**: nhận diện `StreamType.LIVE_STREAM`, hiện nhãn đỏ **`LIVE`**, mục **Thiết lập video Live** (Bộ lọc Live + Tự bật Chỉ nhạc khi xem Live), nút **`Về trực tiếp (LIVE)`**, tự tắt auto-next khi xem Live.
   - Xin quyền **`POST_NOTIFICATIONS`** trên Android 13+ và gắn **`artworkUri`** vào `MediaMetadata`.
+
+- **Bản `v2.10.3`:**
+  - Thanh video hiện đoạn **trắng** cho phần đã tải; tải trước xa hơn (tối đa ~3 phút).
+  - Nút điều khiển **đen viền trắng neon**, thêm vòng xoay khi đang tải.
+  - Chạy nền: giữ kết nối trình phát để **tự qua bài tiếp** khi hết video, có thử lại khi lấy link lỗi.
+
+- **Bản `v2.11.0`:**
+  - Icon người đăng + nút Theo dõi / Hủy theo dõi ở màn phát; mục Đang theo dõi có dải icon kênh.
+  - Khóa ký cố định qua secret `TGY_KEYSTORE_B64` để cài đè, giữ liên kết tài khoản.
+
+- **Bản `v2.12.0`:**
+  - Nút toàn màn hình trên thanh video.
+  - Đè mép phải để x2, thả ra về tốc độ cũ.
+  - Vuốt dọc nửa trái chỉnh độ sáng, nửa phải chỉnh âm lượng.
+
+- **Bản `v2.13.0` (nhẹ RAM khi chơi game):**
+  - Chạy nền không giải mã hình, xả bộ nhớ ảnh; giảm bộ đệm còn ~1 phút / tối đa 32MB.
+  - Ảnh thu nhỏ, dùng chung bộ nhớ 12MB.
+  - Không hiện thông báo đè lên app khác; thông báo trong app đen viền trắng neon.

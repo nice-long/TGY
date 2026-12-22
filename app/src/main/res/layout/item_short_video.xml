@@ -1,0 +1,206 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <!-- Khung gắn ExoPlayer PlayerView dùng chung khi trang này active -->
+    <FrameLayout
+        android:id="@+id/shortPlayerHost"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Ảnh thumbnail giữ chỗ khi đang tải luồng -->
+    <ImageView
+        android:id="@+id/ivShortThumb"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="centerCrop"
+        android:contentDescription="Short thumbnail" />
+
+    <ProgressBar
+        android:id="@+id/pbShortLoading"
+        android:layout_width="42dp"
+        android:layout_height="42dp"
+        android:layout_gravity="center"
+        android:indeterminateTint="@color/neon_pink_soft"
+        android:visibility="gone" />
+
+    <!-- Vùng bấm giữa màn hình để Play/Pause -->
+    <View
+        android:id="@+id/shortTapOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clickable="true"
+        android:focusable="false" />
+
+    <!-- Thanh nút hành động dọc bên phải kiểu TikTok/Shorts -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="end|bottom"
+        android:layout_marginEnd="12dp"
+        android:layout_marginBottom="36dp"
+        android:orientation="vertical"
+        android:gravity="center_horizontal">
+
+        <LinearLayout
+            android:id="@+id/btnShortLike"
+            android:layout_width="48dp"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true">
+
+            <ImageView
+                android:id="@+id/ivShortLike"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:padding="10dp"
+                android:background="@drawable/bg_btn_glass"
+                android:src="@drawable/ic_heart"
+                app:tint="#FFFFFF"
+                android:contentDescription="Thích" />
+
+            <TextView
+                android:id="@+id/tvShortLike"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:text="Thích"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:shadowColor="#AA000000"
+                android:shadowRadius="4" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/btnShortSave"
+            android:layout_width="48dp"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true">
+
+            <ImageView
+                android:id="@+id/ivShortSave"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:padding="10dp"
+                android:background="@drawable/bg_btn_glass"
+                android:src="@drawable/ic_bookmark"
+                app:tint="#FFFFFF"
+                android:contentDescription="Lưu" />
+
+            <TextView
+                android:id="@+id/tvShortSave"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:text="Lưu"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:shadowColor="#AA000000"
+                android:shadowRadius="4" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/btnShortMute"
+            android:layout_width="48dp"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true">
+
+            <ImageView
+                android:id="@+id/ivShortMute"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:padding="10dp"
+                android:background="@drawable/bg_btn_glass"
+                android:src="@drawable/ic_audio_only"
+                app:tint="#FFFFFF"
+                android:contentDescription="Âm thanh" />
+
+            <TextView
+                android:id="@+id/tvShortMute"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:text="Tiếng"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:shadowColor="#AA000000"
+                android:shadowRadius="4" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/btnShortOpenFull"
+            android:layout_width="48dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true">
+
+            <ImageView
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:padding="10dp"
+                android:background="@drawable/bg_btn_glass"
+                android:src="@drawable/ic_play_circle"
+                app:tint="@color/neon_pink_soft"
+                android:contentDescription="Mở đầy đủ" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:text="Mở full"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:shadowColor="#AA000000"
+                android:shadowRadius="4" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Thông tin video ngắn ở góc dưới trái -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:orientation="vertical"
+        android:paddingStart="14dp"
+        android:paddingEnd="76dp"
+        android:paddingTop="18dp"
+        android:paddingBottom="22dp"
+        android:background="#66000000">
+
+        <TextView
+            android:id="@+id/tvShortChannel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/neon_pink_soft"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:singleLine="true"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/tvShortTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textColor="#FFFFFF"
+            android:textSize="14.5sp"
+            android:maxLines="2"
+            android:ellipsize="end" />
+    </LinearLayout>
+</FrameLayout>

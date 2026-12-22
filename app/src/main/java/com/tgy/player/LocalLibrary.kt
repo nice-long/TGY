@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class LocalLibrary(context: Context) {
+    private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences("tgy_library", Context.MODE_PRIVATE)
 
     companion object {
@@ -12,6 +13,9 @@ class LocalLibrary(context: Context) {
         const val KEY_LIKED = "liked"
         const val KEY_SAVED = "saved"
         const val KEY_DOWNLOADS = "downloads"
+        const val KEY_PLAYLISTS = "playlists"
+        const val KEY_LOCAL_MUSIC = "local_music"
+        private const val KEY_PLAYLIST_MAP = "playlist_map_json"
 
         private const val KEY_COOLDOWN_MAP = "watched_cooldown_map"
         private const val KEY_EARLY_SKIP_MAP = "early_skip_map"
@@ -187,6 +191,7 @@ class LocalLibrary(context: Context) {
                 hidden.add(YouTubeUrlUtils.dedupKey(card.url))
             }
         }
+        hidden.removeAll(WatchProgress.keys(appContext))
         return hidden
     }
 
@@ -257,6 +262,7 @@ class LocalLibrary(context: Context) {
             .put(KEY_HISTORY, JSONArray(prefs.getString(KEY_HISTORY, "[]") ?: "[]"))
             .put(KEY_LIKED, JSONArray(prefs.getString(KEY_LIKED, "[]") ?: "[]"))
             .put(KEY_SAVED, JSONArray(prefs.getString(KEY_SAVED, "[]") ?: "[]"))
+            .put(KEY_PLAYLIST_MAP, JSONObject(prefs.getString(KEY_PLAYLIST_MAP, "{}") ?: "{}"))
     }
 
     /** Gộp dữ liệu từ cloud vào máy (không làm mất lịch sử cục bộ). */
@@ -301,5 +307,82 @@ class LocalLibrary(context: Context) {
             saveList(key, merged)
         }
         return addedTotal
+    }
+
+    fun getPlaylistNames(): List<String> {
+        val obj = runCatching { JSONObject(prefs.getString(KEY_PLAYLIST_MAP, "{}") ?: "{}") }.getOrElse { JSONObject() }
+        val names = mutableListOf<String>()
+        val it = obj.keys()
+        while (it.hasNext()) names.add(it.next())
+        return names.sorted()
+    }
+
+    fun getPlaylistItems(name: String): MutableList<VideoCard> {
+        val obj = runCatching { JSONObject(prefs.getString(KEY_PLAYLIST_MAP, "{}") ?: "{}") }.getOrElse { JSONObject() }
+        val arr = obj.optJSONArray(name) ?: return mutableListOf()
+        val out = mutableListOf<VideoCard>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val url = o.optString("url", "")
+            if (url.isBlank()) continue
+            out.add(
+                VideoCard(
+                    title = o.optString("title", "Video"),
+                    url = YouTubeUrlUtils.normalizeUrl(url),
+                    channel = o.optString("channel", ""),
+                    thumbnailUrl = o.optString("thumbnailUrl", ""),
+                    durationSec = o.optLong("durationSec", -1L),
+                    lastWatchedAt = o.optLong("lastWatchedAt", 0L),
+                    isLive = o.optBoolean("isLive", false)
+                )
+            )
+        }
+        return out
+    }
+
+    fun getAllPlaylistItemsFlattened(): List<VideoCard> {
+        val seen = HashSet<String>()
+        val out = mutableListOf<VideoCard>()
+        for (name in getPlaylistNames()) {
+            for (card in getPlaylistItems(name)) {
+                val k = YouTubeUrlUtils.dedupKey(card.url)
+                if (seen.add(k)) out.add(card.copy(channel = "[$name] ${card.channel}"))
+            }
+        }
+        return out
+    }
+
+    fun createPlaylist(rawName: String): Boolean {
+        val name = rawName.trim()
+        if (name.isBlank()) return false
+        val obj = runCatching { JSONObject(prefs.getString(KEY_PLAYLIST_MAP, "{}") ?: "{}") }.getOrElse { JSONObject() }
+        if (obj.has(name)) return false
+        obj.put(name, JSONArray())
+        prefs.edit().putString(KEY_PLAYLIST_MAP, obj.toString()).apply()
+        return true
+    }
+
+    fun addToPlaylist(name: String, item: VideoCard) {
+        val obj = runCatching { JSONObject(prefs.getString(KEY_PLAYLIST_MAP, "{}") ?: "{}") }.getOrElse { JSONObject() }
+        val arr = obj.optJSONArray(name) ?: JSONArray()
+        val norm = YouTubeUrlUtils.normalizeUrl(item.url)
+        val targetKey = YouTubeUrlUtils.dedupKey(norm)
+        val newArr = JSONArray()
+        newArr.put(
+            JSONObject()
+                .put("title", item.title)
+                .put("url", norm)
+                .put("channel", item.channel)
+                .put("thumbnailUrl", item.thumbnailUrl)
+                .put("durationSec", item.durationSec)
+                .put("lastWatchedAt", item.lastWatchedAt)
+                .put("isLive", item.isLive)
+        )
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (YouTubeUrlUtils.dedupKey(o.optString("url", "")) != targetKey) newArr.put(o)
+        }
+        obj.put(name, newArr)
+        prefs.edit().putString(KEY_PLAYLIST_MAP, obj.toString()).apply()
     }
 }

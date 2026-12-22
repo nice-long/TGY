@@ -26,7 +26,20 @@ class VideoAdapter(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     companion object {
-        private val thumbCache = object : LruCache<String, Bitmap>(48) {}
+        var onChannelClick: ((VideoCard) -> Unit)? = null
+
+        fun formatCount(n: Long): String {
+            fun short(d: Double, unit: String) =
+                String.format(java.util.Locale.US, "%.1f", d).removeSuffix(".0").replace('.', ',') + unit
+            return when {
+                n >= 1_000_000_000L -> short(n / 1e9, " T")
+                n >= 1_000_000L -> short(n / 1e6, " Tr")
+                n >= 1_000L -> short(n / 1e3, " N")
+                else -> n.toString()
+            }
+        }
+
+        private val thumbCache get() = Images.cache
 
         fun formatDuration(sec: Long): String {
             if (sec <= 0L) return ""
@@ -63,6 +76,16 @@ class VideoAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val layoutRes = if (isLargeHomeCard) R.layout.item_video_home else R.layout.item_video_compact
         val view = LayoutInflater.from(parent.context).inflate(layoutRes, parent, false)
+        val thumb = view.findViewById<ImageView>(R.id.ivThumb)
+        val bar = android.widget.ProgressBar(parent.context, null, android.R.attr.progressBarStyleHorizontal).apply {
+            tag = "resume"
+            max = 100
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#FF3B9A"))
+        }
+        val height = (5 * parent.resources.displayMetrics.density).toInt()
+        (thumb.parent as android.widget.FrameLayout).addView(
+            bar, android.widget.FrameLayout.LayoutParams(-1, height, android.view.Gravity.BOTTOM)
+        )
         return VH(view)
     }
 
@@ -71,7 +94,17 @@ class VideoAdapter(
     override fun onBindViewHolder(holder: VH, position: Int) {
         val item = items[position]
         holder.tvTitle.text = item.title
-        holder.tvMeta.text = item.channel.ifBlank { "YouTube" }
+        holder.tvMeta.text = listOfNotNull(
+            item.channel.ifBlank { "YouTube" },
+            if (item.viewCount >= 0) "${formatCount(item.viewCount)} lượt xem" else null,
+            item.uploaded.ifBlank { null }
+        ).joinToString(" • ")
+        if (item.channelUrl.isNotBlank()) {
+            holder.tvMeta.setOnClickListener { onChannelClick?.invoke(item) }
+        } else {
+            holder.tvMeta.setOnClickListener(null)
+            holder.tvMeta.isClickable = false
+        }
 
         if (item.isLive) {
             holder.tvDuration.text = "LIVE"
@@ -89,6 +122,16 @@ class VideoAdapter(
             }
         }
 
+        val percent = WatchProgress.percent(holder.itemView.context, item.url)
+        holder.itemView.findViewWithTag<android.widget.ProgressBar>("resume").apply {
+            visibility = if (percent > 0) View.VISIBLE else View.GONE
+            progress = percent
+        }
+        if (percent > 0) {
+            holder.tvDuration.text = "XEM TIẾP • $percent%"
+            holder.tvDuration.visibility = View.VISIBLE
+        }
+
         val thumbUrl = item.thumbnailUrl
         holder.ivThumb.tag = thumbUrl
         if (thumbUrl.isBlank()) {
@@ -101,7 +144,7 @@ class VideoAdapter(
                 holder.ivThumb.setImageDrawable(null)
                 scope.launch {
                     val bmp = runCatching {
-                        URL(thumbUrl).openStream().use { BitmapFactory.decodeStream(it) }
+                        Images.download(thumbUrl, 480)
                     }.getOrNull()
                     if (bmp != null) {
                         thumbCache.put(thumbUrl, bmp)

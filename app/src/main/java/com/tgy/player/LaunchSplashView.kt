@@ -100,7 +100,7 @@ class LaunchSplashView @JvmOverloads constructor(
         animator?.cancel()
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 1280L
-            interpolator = Fps24(1280L, PathInterpolator(0.22f, 0.0f, 0.18f, 1.0f))
+            interpolator = PathInterpolator(0.22f, 0.0f, 0.18f, 1.0f)
             addUpdateListener { va ->
                 progress = va.animatedValue as Float
                 invalidate()

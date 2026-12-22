@@ -10,6 +10,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -23,6 +24,15 @@ class PlaybackService : MediaSessionService() {
     }
 
     private var mediaSession: MediaSession? = null
+
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var progressTicker: Runnable? = null
+
+    private fun savePosition(player: Player) {
+        val id = player.currentMediaItem?.mediaId ?: return
+        if (!id.startsWith("http") || player.isCurrentMediaItemLive) return
+        WatchProgress.save(this, id, player.currentPosition, player.duration)
+    }
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -45,7 +55,31 @@ class PlaybackService : MediaSessionService() {
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpDataSourceFactory))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        30_000,
+                        60_000,
+                        DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                        DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+                    )
+                    .setTargetBufferBytes(32 * 1024 * 1024)
+                    .build()
+            )
             .build()
+
+        progressTicker = object : Runnable {
+            override fun run() {
+                savePosition(player)
+                handler.postDelayed(this, 5000L)
+            }
+        }.also { handler.post(it) }
+        player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying) savePosition(player)
+            }
+        })
 
         mediaSession = MediaSession.Builder(this, SkipPlayer(player)).build()
     }
@@ -62,6 +96,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        progressTicker?.let { handler.removeCallbacks(it) }
         mediaSession?.run {
             player.release()
             release()

@@ -52,12 +52,19 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.viewpager2.widget.ViewPager2
 import androidx.media3.session.SessionToken
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import com.tgy.player.databinding.ActivityMainBinding
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -95,6 +102,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var recoEngine: RecommendationEngine
     private lateinit var accountSync: AccountSyncManager
     private var cloudSyncJob: Job? = null
+    private lateinit var shortsAdapter: ShortsAdapter
+    private var shortsPlayer: ExoPlayer? = null
+    private var shortsPlayerView: PlayerView? = null
+    private var shortsLoadJob: Job? = null
+    private var shortsExtractJob: Job? = null
+    private var shortsMuted = false
+    private var shortsTopic = "foryou"
+    private var shortsLoadedOnce = false
+    private var lastLibSubKey = LocalLibrary.KEY_LIKED
+    private var localMusicCache: List<VideoCard> = emptyList()
 
     private lateinit var homeAdapter: VideoAdapter
     private lateinit var relatedAdapter: VideoAdapter
@@ -135,6 +152,24 @@ class MainActivity : AppCompatActivity() {
 
     private var suggestionJob: Job? = null
     private var homeLoadJob: Job? = null
+    private var homeCategory = CAT_ALL
+    private var homeDirty = false
+    private var decodeRetryUrl: String? = null
+    private var pendingStartMs = 0L
+    private var tvVideoStats: TextView? = null
+    private val categoryChips = mutableListOf<TextView>()
+    private data class Feed(val items: List<VideoCard>, val status: String, val scroll: Parcelable?)
+    private val feedCache = mutableMapOf<Int, Feed>()
+    private var selectedFollowUrl: String? = null
+    private val followPages = java.util.concurrent.ConcurrentHashMap<String, ChannelPage>()
+    private var followStrip: android.widget.HorizontalScrollView? = null
+    private var channelRow: LinearLayout? = null
+    private var followJob: Job? = null
+    private var isFullscreen = false
+    private var isInBackground = false
+    private var noticeView: TextView? = null
+    private var holdingSpeed = false
+    private var gestureBadge: TextView? = null
     private var extractJob: Job? = null
     private var abLoopJob: Job? = null
     private var sleepTimerJob: Job? = null
@@ -172,6 +207,16 @@ class MainActivity : AppCompatActivity() {
 
     private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
+            // Bộ giải mã đôi khi lỗi ở video đầu tiên: tự chuẩn bị lại 1 lần cho mỗi video
+            val decodeError = error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
+            val active = controller
+            if (decodeError && active != null && decodeRetryUrl != activeVideoUrl) {
+                decodeRetryUrl = activeVideoUrl
+                active.prepare()
+                active.play()
+                return
+            }
             binding.tvErrorBanner.text = "Lỗi phát [${error.errorCodeName}]: ${error.message ?: "Không rõ lỗi"}"
             binding.tvErrorBanner.visibility = View.VISIBLE
         }
@@ -201,7 +246,7 @@ class MainActivity : AppCompatActivity() {
                             updateSettingsHint()
                         }
                         controller?.pause()
-                        Toast.makeText(this@MainActivity, "Đã dừng phát khi hết video", Toast.LENGTH_SHORT).show()
+                        showNotice("Đã dừng phát khi hết video")
                     } else if (repeatMode != Player.REPEAT_MODE_ONE && currentStream?.isLive != true) {
                         playNextRelatedVideo()
                     }
@@ -246,7 +291,10 @@ class MainActivity : AppCompatActivity() {
         setupNavigation()
         setupSearch()
         setupPlayerControls()
+        setupBufferingSpinner()
+        setupFullscreenButton()
         setupLibraryControls()
+        setupShorts()
         setupBackNavigation()
         applyNormalPlayerHeight()
         updateBackButtonsVisibility()
@@ -266,6 +314,21 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        isInBackground = false
+        controller?.let { applyTrackPreferences(it) }
+        val existing = controller
+        if (existing != null && existing.isConnected) {
+            binding.playerView.player = existing
+            return
+        }
+        // Đang kết nối dở thì chờ tiếp, mất kết nối thì tạo lại
+        val oldFuture = controllerFuture
+        if (oldFuture != null) {
+            if (!oldFuture.isDone) return
+            existing?.removeListener(playerListener)
+            controller = null
+            MediaController.releaseFuture(oldFuture)
+        }
         val sessionToken = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val future = MediaController.Builder(this, sessionToken).buildAsync()
         controllerFuture = future
@@ -283,7 +346,7 @@ class MainActivity : AppCompatActivity() {
             val pending = pendingMediaItem
             if (pending != null) {
                 pendingMediaItem = null
-                connected.setMediaItem(pending)
+                connected.setMediaItem(pending, pendingStartMs)
                 connected.prepare()
                 connected.play()
                 applySpeedAndPitch()
@@ -293,14 +356,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        abLoopJob?.cancel()
-        abLoopJob = null
-        controller?.removeListener(playerListener)
+        // Chỉ gỡ khung hình; vẫn giữ controller để hết bài là tự qua bài khi chạy nền
+        endHoldSpeed()
         binding.playerView.player = null
-        val future = controllerFuture
-        controllerFuture = null
-        controller = null
-        future?.let { MediaController.releaseFuture(it) }
+        isInBackground = true
+        controller?.let { applyTrackPreferences(it) }
+        Images.cache.evictAll()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) Images.cache.evictAll()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -334,6 +400,13 @@ class MainActivity : AppCompatActivity() {
             if (isInPictureInPictureMode) {
                 binding.rootLayout.setPadding(0, 0, 0, 0)
                 binding.mainContent.setPadding(0, 0, 0, 0)
+                return@setOnApplyWindowInsetsListener WindowInsetsCompat.CONSUMED
+            }
+
+            if (isFullscreen) {
+                binding.rootLayout.setPadding(0, 0, 0, 0)
+                binding.mainContent.setPadding(0, 0, 0, 0)
+                binding.bottomNav.visibility = View.GONE
                 return@setOnApplyWindowInsetsListener WindowInsetsCompat.CONSUMED
             }
 
@@ -372,7 +445,9 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (!handleBackAction()) {
+                if (isFullscreen) {
+                    setFullscreen(false)
+                } else if (!handleBackAction()) {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
                 }
@@ -624,6 +699,130 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun setupCategoryChips() {
+        val dp = resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(px(14), px(4), px(14), px(4))
+        }
+        listOf("Tất cả", "Âm nhạc", "Trò chơi", "Phát trực tiếp", "Đang theo dõi").forEachIndexed { index, name ->
+            val chip = TextView(this).apply {
+                text = name
+                textSize = 12.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setPadding(px(14), px(7), px(14), px(7))
+                setOnClickListener { selectCategory(index) }
+            }
+            row.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = px(8) })
+            categoryChips.add(chip)
+        }
+        val scroller = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row)
+        }
+        val header = binding.tvHomeStatus.parent as View
+        binding.tabHome.addView(scroller, binding.tabHome.indexOfChild(header), LinearLayout.LayoutParams(-1, -2))
+        updateCategoryChips()
+    }
+
+    private fun updateCategoryChips() {
+        categoryChips.forEachIndexed { i, chip -> styleChip(chip, i == homeCategory) }
+        updateFollowStrip()
+    }
+
+    private fun selectCategory(index: Int) {
+        if (index == homeCategory && !isHomeSearchMode) return
+        if (!isHomeSearchMode && homeAdapter.currentItems().isNotEmpty()) {
+            feedCache[homeCategory] = Feed(
+                homeAdapter.currentItems(),
+                binding.tvHomeStatus.text.toString(),
+                binding.rvHome.layoutManager?.onSaveInstanceState()
+            )
+        }
+        homeCategory = index
+        updateCategoryChips()
+        cancelSuggestions()
+        setSearchTextSilently("")
+        homeMorePageIndex = 0
+        homeLoadJob?.cancel()
+        if (homeDirty) {
+            feedCache.clear()
+            homeDirty = false
+        }
+        val cached = feedCache[index]
+        if (cached == null) {
+            homeAdapter.submitList(emptyList())
+            loadTrending(isRefresh = false)
+            return
+        }
+        isHomeSearchMode = false
+        cachedTrendingItems = cached.items
+        cachedTrendingStatus = cached.status
+        homeTrendingScrollState = cached.scroll
+        currentScreen = ScreenState.HomeTrending(cached.items, cached.status)
+        updateBackButtonsVisibility()
+        renderHomeList(cached.items, cached.status, showEmptyCooldown = false)
+        binding.rvHome.scrollToPosition(0)
+        cached.scroll?.let { binding.rvHome.layoutManager?.onRestoreInstanceState(it) }
+    }
+
+    /** "Phát trực tiếp" chỉ lấy live, các mục còn lại bỏ live. */
+    private fun applyCategoryFilter(items: List<VideoCard>): List<VideoCard> =
+        items.filter { it.isLive == (homeCategory == CAT_LIVE) }
+
+    /** Lấy video nguồn cho mục đang chọn. */
+    private suspend fun fetchFeed(category: Int): Result<List<VideoCard>> = coroutineScope {
+        if (category == CAT_FOLLOW) {
+            val follows = Follows.all(this@MainActivity)
+            // Chưa theo dõi ai: hiện đề xuất chung
+            if (follows.isEmpty()) return@coroutineScope fetchFeed(CAT_ALL)
+            val selected = selectedFollowUrl
+            val targets = if (selected == null) follows else follows.filter { it.url == selected }
+            val lists = targets.map { f -> async { followPage(f.url)?.videos.orEmpty() } }.awaitAll()
+            val items = (0 until (lists.maxOfOrNull { it.size } ?: 0))
+                .flatMap { i -> lists.mapNotNull { it.getOrNull(i) } }
+                .distinctBy { YouTubeUrlUtils.dedupKey(it.url) }
+            updateFollowStrip()
+            if (items.isEmpty()) Result.failure(IllegalStateException("Kênh chưa có video hoặc lỗi mạng"))
+            else Result.success(items)
+        } else {
+            val queries = if (category == CAT_ALL) {
+                (0..2).map { recoEngine.nextDiscoveryQuery(it, fallbackQueries) }.distinct()
+            } else {
+                CATEGORY_QUERIES[category].take(3)
+            }
+            val kioskId = when (category) {
+                CAT_LIVE -> "live"
+                CAT_GAME -> "trending_gaming"
+                else -> "trending_music"
+            }
+            val fromKiosk = async { YouTubeExtractor.kiosk(kioskId) }
+            val results = queries.map { q -> async { YouTubeExtractor.search(q) } }.awaitAll()
+            val lists = results.map { it.getOrDefault(emptyList()) } + listOf(fromKiosk.await())
+            val items = (0 until (lists.maxOfOrNull { it.size } ?: 0))
+                .flatMap { i -> lists.mapNotNull { it.getOrNull(i) } }
+                .distinctBy { YouTubeUrlUtils.dedupKey(it.url) }
+            if (items.isEmpty()) results.first() else Result.success(items)
+        }
+    }
+
+    private fun emptyStatus(category: Int) = when (category) {
+        CAT_LIVE -> "Chưa tìm thấy video trực tiếp, bấm Làm mới thử lại"
+        else -> "Chưa có video, bấm Làm mới thử lại"
+    }
+
+    private suspend fun fetchPromptPicks(): List<VideoCard> = coroutineScope {
+        val (wanted, avoided) = recoEngine.parsePrompt()
+        val lists = wanted.take(4)
+            .map { q -> async { YouTubeExtractor.search(q).getOrDefault(emptyList()).filter { !it.isLive }.take(8) } }
+            .awaitAll()
+        // Xen kẽ đều giữa các từ khóa để từ nào cũng được lên đầu
+        (0 until 8).flatMap { i -> lists.mapNotNull { it.getOrNull(i) } }
+            .filter { card -> avoided.none { card.title.lowercase().contains(it) || card.channel.lowercase().contains(it) } }
+            .distinctBy { YouTubeUrlUtils.dedupKey(it.url) }
+    }
+
     private fun setupLists() {
         homeAdapter = VideoAdapter(isLargeHomeCard = true) { item ->
             openVideo(item.url, titleHint = item.title, pushHistory = true)
@@ -635,6 +834,9 @@ class MainActivity : AppCompatActivity() {
             openVideo(item.url, titleHint = item.title, pushHistory = true)
         }
 
+        setupCategoryChips()
+        VideoAdapter.onChannelClick = { showChannel(it.channelUrl, it.channel) }
+        Follows.schedule(this)
         binding.rvHome.layoutManager = LinearLayoutManager(this)
         binding.rvHome.adapter = homeAdapter
 
@@ -670,22 +872,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadMoreHomeVideos() {
+        if (!isHomeSearchMode && homeCategory == CAT_FOLLOW) return
         isLoadingMoreHome = true
         val existingKeys = homeAdapter.currentItems().map { YouTubeUrlUtils.dedupKey(it.url) }.toHashSet()
         val query = if (isHomeSearchMode && lastSearchQuery.isNotBlank()) {
             val suffix = listOf("remix", "mix", "2026", "live", "playlist")[homeMorePageIndex % 5]
             "$lastSearchQuery $suffix"
+        } else if (homeCategory != CAT_ALL) {
+            val queries = CATEGORY_QUERIES[homeCategory]
+            queries[(homeMorePageIndex + 2) % queries.size]
         } else {
             recoEngine.nextDiscoveryQuery(homeMorePageIndex, fallbackQueries)
         }
         homeMorePageIndex++
         val startSearchMode = isHomeSearchMode
         val startQuery = lastSearchQuery
+        val startCategory = homeCategory
         lifecycleScope.launch {
             YouTubeExtractor.search(query).onSuccess { list ->
                 val filtered = library.filterFeed(list, hideRecent24h = false)
-                val fresh = applyLiveFilter(recoEngine.rankCandidates(filtered.items.filter { existingKeys.add(YouTubeUrlUtils.dedupKey(it.url)) }, homeMorePageIndex))
-                if (startSearchMode == isHomeSearchMode && startQuery == lastSearchQuery && fresh.isNotEmpty()) {
+                val ranked = recoEngine.rankCandidates(filtered.items.filter { existingKeys.add(YouTubeUrlUtils.dedupKey(it.url)) }, homeMorePageIndex)
+                val fresh = if (startSearchMode) applyLiveFilter(ranked) else applyCategoryFilter(ranked)
+                if (startSearchMode == isHomeSearchMode && startQuery == lastSearchQuery && startCategory == homeCategory && fresh.isNotEmpty()) {
                     homeAdapter.appendItems(fresh)
                     if (isHomeSearchMode) {
                         cachedSearchItems = homeAdapter.currentItems()
@@ -739,6 +947,17 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         PlaybackService.onSkipNext = null
         PlaybackService.onSkipPrevious = null
+        abLoopJob?.cancel()
+        abLoopJob = null
+        shortsExtractJob?.cancel()
+        shortsLoadJob?.cancel()
+        shortsPlayer?.release()
+        shortsPlayer = null
+        shortsPlayerView = null
+        controller?.removeListener(playerListener)
+        controller = null
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
         super.onDestroy()
     }
 
@@ -748,7 +967,7 @@ class MainActivity : AppCompatActivity() {
         } ?: currentRelatedItems.firstOrNull()
 
         if (next != null) {
-            Toast.makeText(this, "Tự chuyển: ${next.title}", Toast.LENGTH_SHORT).show()
+            showNotice("Tự chuyển: ${next.title}")
             loadAndPlay(next.url, pushHistory = false, titleHint = next.title)
         } else {
             val q = fallbackQueries[relatedMorePageIndex % fallbackQueries.size]
@@ -817,6 +1036,15 @@ class MainActivity : AppCompatActivity() {
             true
         }
 
+        binding.navShorts.setOnClickListener {
+            if (currentTab == TAB_SHORTS) {
+                if (binding.vpShorts.currentItem > 0) binding.vpShorts.setCurrentItem(0, true)
+                return@setOnClickListener
+            }
+            switchTab(TAB_SHORTS)
+            updateBackButtonsVisibility()
+        }
+
         binding.navPlayer.setOnClickListener {
             if (currentTab == TAB_PLAYER) return@setOnClickListener
             val target = ScreenState.Player(activeVideoUrl.orEmpty(), activeVideoTitle)
@@ -845,20 +1073,40 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun switchTab(tab: Int, animate: Boolean = true) {
-        if (animate && currentTab != tab && binding.launchSplashView.visibility != View.VISIBLE) {
-            binding.tabTransitionOverlay.playTransition {
-                switchTab(tab, animate = false)
-            }
-            return
-        }
+        if (tab != TAB_PLAYER && isFullscreen) setFullscreen(false)
+        val fromTab = currentTab
         if (currentTab == TAB_HOME && tab != TAB_HOME) {
             val scroll = binding.rvHome.layoutManager?.onSaveInstanceState()
             if (isHomeSearchMode) homeSearchScrollState = scroll else homeTrendingScrollState = scroll
         }
         currentTab = tab
-        binding.tabHome.visibility = if (tab == TAB_HOME) View.VISIBLE else View.GONE
-        binding.tabPlayer.visibility = if (tab == TAB_PLAYER) View.VISIBLE else View.GONE
-        binding.tabLibrary.visibility = if (tab == TAB_LIBRARY) View.VISIBLE else View.GONE
+        val pages = listOf(binding.tabHome, binding.tabShorts, binding.tabPlayer, binding.tabLibrary) // đúng thứ tự TAB_*
+        pages.forEach {
+            it.animate().cancel()
+            it.translationX = 0f
+            it.visibility = View.GONE
+        }
+        val incoming = pages[tab]
+        incoming.visibility = View.VISIBLE
+        val width = (incoming.parent as View).width.toFloat()
+        if (animate && fromTab != tab && width > 0f && binding.launchSplashView.visibility != View.VISIBLE) {
+            val outgoing = pages[fromTab]
+            val dir = if (tab > fromTab) 1f else -1f
+            val ease = android.view.animation.DecelerateInterpolator(1.8f)
+            outgoing.visibility = View.VISIBLE
+            incoming.translationX = dir * width
+            incoming.animate().translationX(0f).setDuration(280L).setInterpolator(ease).start()
+            outgoing.animate().translationX(-dir * width).setDuration(280L).setInterpolator(ease)
+                .withEndAction {
+                    outgoing.visibility = View.GONE
+                    outgoing.translationX = 0f
+                }.start()
+        }
+        if (tab == TAB_HOME && homeDirty && !isHomeSearchMode) {
+            homeDirty = false
+            feedCache.clear()
+            binding.root.post { loadTrending(isRefresh = true) }
+        }
 
         if (tab != TAB_HOME) {
             binding.etSearch.dismissDropDown()
@@ -876,7 +1124,18 @@ class MainActivity : AppCompatActivity() {
             label.setTypeface(null, if (isActive) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
         }
 
+        if (tab != TAB_SHORTS) {
+            shortsPlayer?.pause()
+        } else {
+            controller?.pause()
+            if (!shortsLoadedOnce) {
+                loadShortsFeed(shortsTopic)
+            } else {
+                playShortAt(binding.vpShorts.currentItem)
+            }
+        }
         styleNav(tab == TAB_HOME, binding.pillHome, binding.ivNavHome, binding.tvNavHome)
+        styleNav(tab == TAB_SHORTS, binding.pillShorts, binding.ivNavShorts, binding.tvNavShorts)
         styleNav(tab == TAB_PLAYER, binding.pillPlayer, binding.ivNavPlayer, binding.tvNavPlayer)
         styleNav(tab == TAB_LIBRARY, binding.pillLibrary, binding.ivNavLibrary, binding.tvNavLibrary)
     }
@@ -967,7 +1226,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun triggerQuickRefreshHome() {
-        binding.btnRefreshHome.animate().rotationBy(360f).setDuration(500L).setInterpolator(Fps24(500L, android.view.animation.OvershootInterpolator(2f))).start()
+        binding.btnRefreshHome.animate().rotationBy(360f).setDuration(500L).setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
         if (isHomeSearchMode && lastSearchQuery.isNotBlank()) {
             performSearch(lastSearchQuery, pushHistory = false, forceRefresh = true)
         } else {
@@ -1042,7 +1301,16 @@ class MainActivity : AppCompatActivity() {
             YouTubeExtractor.search(cleanQuery).onSuccess { rawItems ->
                 // Tìm kiếm: CHỈ lọc trùng Tầng 1 (11 ký tự Video ID), KHÔNG ẩn video người dùng chủ động tìm
                 val filteredBase = library.filterFeed(rawItems, hideRecent24h = false)
-                val filtered = filteredBase.copy(items = applyLiveFilter(filteredBase.items))
+                val words = cleanQuery.lowercase()
+                val partial = WatchProgress.keys(this@MainActivity)
+                val resumeHits = library.getList(LocalLibrary.KEY_HISTORY).filter {
+                    YouTubeUrlUtils.dedupKey(it.url) in partial &&
+                        (it.title.lowercase().contains(words) || it.channel.lowercase().contains(words))
+                }.take(3)
+                val filtered = filteredBase.copy(
+                    items = (resumeHits + applyLiveFilter(filteredBase.items))
+                        .distinctBy { YouTubeUrlUtils.dedupKey(it.url) }
+                )
                 val statusText = if (filtered.removedDuplicateCount > 0) {
                     "Kết quả cho \"$cleanQuery\" (${filtered.items.size} • lọc ${filtered.removedDuplicateCount} trùng)"
                 } else {
@@ -1063,6 +1331,8 @@ class MainActivity : AppCompatActivity() {
     private fun loadTrending(isRefresh: Boolean) {
         homeLoadJob?.cancel()
         isHomeSearchMode = false
+        if (isRefresh) followPages.clear()
+        updateFollowStrip()
         currentScreen = ScreenState.HomeTrending()
         updateBackButtonsVisibility()
 
@@ -1070,14 +1340,21 @@ class MainActivity : AppCompatActivity() {
         binding.tvHomeStatus.text = if (isRefresh) "Đang làm mới đề xuất..." else "Đang tải video đề xuất..."
 
         homeLoadJob = lifecycleScope.launch {
-            YouTubeExtractor.trending().onSuccess { rawItems ->
-                val filteredRaw = library.filterFeed(
+            val category = homeCategory
+            val promptPicks = if (category == CAT_ALL) async { fetchPromptPicks() } else null
+            fetchFeed(category).onSuccess { rawItems ->
+                val picks = library.filterFeed(promptPicks?.await().orEmpty(), hideRecent24h = true).items
+                val showingFollows = category == CAT_FOLLOW && Follows.all(this@MainActivity).isNotEmpty()
+                val filteredRaw = if (showingFollows) FeedFilterResult(rawItems) else library.filterFeed(
                     rawItems = rawItems,
                     hideRecent24h = true,
                     sessionShownKeys = if (isRefresh) sessionShownTrendingKeys else emptySet()
                 )
                 val filtered = filteredRaw.copy(
-                    items = applyLiveFilter(recoEngine.rankCandidates(filteredRaw.items, if (isRefresh) 1 else 0))
+                    items = if (showingFollows) filteredRaw.items else addResumables(
+                        applyCategoryFilter(mixPicks(picks, recoEngine.rankCandidates(filteredRaw.items, if (isRefresh) 1 else 0))),
+                        category
+                    )
                 )
                 sessionShownTrendingKeys.clear()
                 for (card in filtered.items) {
@@ -1089,8 +1366,11 @@ class MainActivity : AppCompatActivity() {
                         "Đã ẩn hết đề xuất (${filtered.hiddenCount} video xem trong 24h)"
                     filtered.hiddenCount > 0 ->
                         "Đề xuất hôm nay (ẩn ${filtered.hiddenCount} video 24h)"
+                    filtered.items.isEmpty() -> emptyStatus(category)
+                    showingFollows -> followStatus()
                     else -> DEFAULT_TRENDING_STATUS
                 }
+                if (filtered.items.isNotEmpty()) feedCache[category] = Feed(filtered.items, statusText, null)
                 cachedTrendingItems = filtered.items
                 cachedTrendingStatus = statusText
                 homeTrendingScrollState = null
@@ -1109,12 +1389,272 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Cứ 1 video theo prompt xen 2 video đề xuất thường. */
+    private fun mixPicks(picks: List<VideoCard>, others: List<VideoCard>): List<VideoCard> {
+        val a = ArrayDeque(picks)
+        val b = ArrayDeque(others)
+        val out = mutableListOf<VideoCard>()
+        while (a.isNotEmpty() || b.isNotEmpty()) {
+            a.removeFirstOrNull()?.let { out.add(it) }
+            repeat(2) { b.removeFirstOrNull()?.let { out.add(it) } }
+        }
+        return out.distinctBy { YouTubeUrlUtils.dedupKey(it.url) }
+    }
+
+    /** Chèn tối đa 3 video đang xem dở vào đề xuất "Tất cả". */
+    private fun addResumables(items: List<VideoCard>, category: Int): List<VideoCard> {
+        if (category != CAT_ALL) return items
+        val partial = WatchProgress.keys(this)
+        val resume = library.getList(LocalLibrary.KEY_HISTORY)
+            .filter { YouTubeUrlUtils.dedupKey(it.url) in partial }.take(3)
+        val out = items.toMutableList()
+        resume.forEachIndexed { i, card -> out.add(minOf(1 + i * 4, out.size), card) }
+        return out.distinctBy { YouTubeUrlUtils.dedupKey(it.url) }
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private suspend fun followPage(url: String): ChannelPage? {
+        followPages[url]?.let { return it }
+        val page = YouTubeExtractor.channelVideos(url).getOrNull() ?: return null
+        followPages[url] = page
+        Follows.setAvatar(this, url, page.avatarUrl)
+        return page
+    }
+
+    private fun followStatus(): String {
+        val name = selectedFollowUrl?.let { url -> Follows.all(this).firstOrNull { it.url == url }?.name }
+        return if (name == null) "Mới từ các kênh đang theo dõi" else "Mới nhất của $name"
+    }
+
+    /** Dải icon các kênh đang theo dõi. Bấm để xem riêng, bấm lần nữa để về tất cả. */
+    private fun updateFollowStrip() {
+        val follows = if (homeCategory == CAT_FOLLOW && !isHomeSearchMode) Follows.all(this) else emptyList()
+        if (follows.isEmpty()) {
+            followStrip?.visibility = View.GONE
+            return
+        }
+        val strip = followStrip ?: android.widget.HorizontalScrollView(this).also {
+            it.isHorizontalScrollBarEnabled = false
+            it.addView(LinearLayout(this).apply { setPadding(dp(10), dp(4), dp(10), dp(4)) })
+            val header = binding.tvHomeStatus.parent as View
+            binding.tabHome.addView(it, binding.tabHome.indexOfChild(header), LinearLayout.LayoutParams(-1, -2))
+            followStrip = it
+        }
+        strip.visibility = View.VISIBLE
+        val row = strip.getChildAt(0) as LinearLayout
+        row.removeAllViews()
+        follows.sortedBy { it.name.lowercase() }.forEach { f ->
+            val on = f.url == selectedFollowUrl
+            val icon = android.widget.ImageView(this).apply { Avatar.load(this, f.avatar) }
+            val ring = android.widget.FrameLayout(this).apply {
+                setPadding(dp(3), dp(3), dp(3), dp(3))
+                if (on) background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setStroke(dp(2), Color.parseColor("#FF3B9A"))
+                }
+                addView(icon, android.widget.FrameLayout.LayoutParams(-1, -1))
+            }
+            val name = TextView(this).apply {
+                text = f.name
+                textSize = 10.5f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                gravity = android.view.Gravity.CENTER
+                setTextColor(ContextCompat.getColor(context, if (on) R.color.text_primary else R.color.text_secondary))
+            }
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                contentDescription = f.name
+                addView(ring, LinearLayout.LayoutParams(dp(54), dp(54)))
+                addView(name, LinearLayout.LayoutParams(-1, -2))
+                setOnClickListener {
+                    selectedFollowUrl = if (on) null else f.url
+                    feedCache.remove(CAT_FOLLOW)
+                    homeAdapter.submitList(emptyList())
+                    loadTrending(isRefresh = false)
+                }
+            }
+            row.addView(item, LinearLayout.LayoutParams(dp(68), -2))
+        }
+    }
+
+    private fun onFollowsChanged() {
+        val follows = Follows.all(this)
+        if (follows.none { it.url == selectedFollowUrl }) selectedFollowUrl = null
+        homeDirty = true
+        feedCache.remove(CAT_FOLLOW)
+        if (homeCategory == CAT_FOLLOW && !isHomeSearchMode) loadTrending(isRefresh = false)
+        updateFollowStrip()
+        currentStream?.let { if (channelRow?.visibility == View.VISIBLE) showChannelRow(it) }
+    }
+
+    /** Icon người đăng + nút Theo dõi / Hủy theo dõi dưới tên video. */
+    private fun showChannelRow(stream: ExtractedStream) {
+        if (stream.channelUrl.isBlank()) {
+            channelRow?.visibility = View.GONE
+            binding.tvPlayerChannel.visibility = View.VISIBLE
+            return
+        }
+        val row = channelRow ?: LinearLayout(this).also {
+            it.gravity = android.view.Gravity.CENTER_VERTICAL
+            val meta = binding.playerMetaRow
+            val parent = meta.parent as ViewGroup
+            parent.addView(it, parent.indexOfChild(meta), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            channelRow = it
+        }
+        row.removeAllViews()
+        row.visibility = View.VISIBLE
+        binding.tvPlayerChannel.visibility = View.INVISIBLE
+        val url = stream.channelUrl
+        val open = View.OnClickListener { showChannel(url, stream.channel) }
+        val icon = android.widget.ImageView(this).apply {
+            Avatar.load(this, stream.channelAvatarUrl)
+            contentDescription = stream.channel
+            setOnClickListener(open)
+        }
+        val name = TextView(this).apply {
+            text = stream.channel
+            textSize = 14f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setOnClickListener(open)
+        }
+        val on = Follows.isFollowing(this, url)
+        val button = TextView(this).apply {
+            text = if (on) "Hủy theo dõi" else "Theo dõi"
+            textSize = 12.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            styleChip(this, !on)
+            setOnClickListener {
+                if (Follows.isFollowing(this@MainActivity, url)) {
+                    Follows.remove(this@MainActivity, url)
+                    onFollowsChanged()
+                } else {
+                    Follows.put(this@MainActivity, url, stream.channel, emptyList(), stream.channelAvatarUrl)
+                    requestNotificationPermissionIfNeeded()
+                    onFollowsChanged()
+                    // Ghi nhớ video đã có để chỉ báo video mới về sau
+                    followJob = lifecycleScope.launch {
+                        val page = followPage(url) ?: return@launch
+                        if (Follows.isFollowing(this@MainActivity, url)) {
+                            Follows.put(this@MainActivity, url, page.name, page.videos, page.avatarUrl)
+                            updateFollowStrip()
+                        }
+                    }
+                }
+            }
+        }
+        row.addView(icon, LinearLayout.LayoutParams(dp(42), dp(42)))
+        row.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(button)
+    }
+
+    private fun showVideoStats(stream: ExtractedStream) {
+        val view = tvVideoStats ?: TextView(this).also {
+            val row = binding.playerMetaRow
+            val parent = row.parent as android.view.ViewGroup
+            it.textSize = 12.5f
+            it.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+            it.setBackgroundResource(R.drawable.bg_settings_row)
+            it.setPadding(28, 22, 28, 22)
+            parent.addView(it, parent.indexOfChild(row) + 1, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 16 })
+            tvVideoStats = it
+        }
+        view.text = listOfNotNull(
+            if (stream.viewCount >= 0) "👁 ${VideoAdapter.formatCount(stream.viewCount)}" else null,
+            if (stream.likeCount >= 0) "👍 ${VideoAdapter.formatCount(stream.likeCount)}" else null
+        ).joinToString("   ")
+        view.setOnClickListener {
+            if (stream.channelUrl.isNotBlank()) showChannel(stream.channelUrl, stream.channel)
+        }
+    }
+
+    private fun showChannel(url: String, name: String) {
+        val dialog = android.app.Dialog(this, R.style.Theme_TGY)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0A0A0F"))
+            fitsSystemWindows = true
+            setPadding(36, 36, 36, 0)
+        }
+        fun label(value: String, size: Float) = TextView(this).apply {
+            text = value
+            textSize = size
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+            setPadding(8, 16, 8, 16)
+        }
+        val header = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+        header.addView(label("‹  ", 22f).apply { setOnClickListener { dialog.dismiss() } })
+        val title = label(name, 17f)
+        val avatar = android.widget.ImageView(this)
+        Avatar.load(avatar, "")
+        header.addView(avatar, LinearLayout.LayoutParams(dp(40), dp(40)))
+        header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        val follow = TextView(this).apply {
+            textSize = 12.5f
+            setPadding(36, 18, 36, 18)
+            visibility = View.GONE
+        }
+        header.addView(follow)
+        val status = label("Đang tải video của kênh...", 13f)
+        val list = androidx.recyclerview.widget.RecyclerView(this)
+        val adapter = VideoAdapter(isLargeHomeCard = true) {
+            dialog.dismiss()
+            openVideo(it.url, titleHint = it.title, pushHistory = true)
+        }
+        list.layoutManager = LinearLayoutManager(this)
+        list.adapter = adapter
+        root.addView(header)
+        root.addView(status)
+        root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        dialog.setContentView(root)
+        dialog.show()
+        dialog.window?.setLayout(-1, -1)
+
+        val job = lifecycleScope.launch {
+            YouTubeExtractor.channelVideos(url).onSuccess { page ->
+                title.text = page.name
+                Avatar.load(avatar, page.avatarUrl)
+                Follows.setAvatar(this@MainActivity, url, page.avatarUrl)
+                status.text = "Mới nhất (${page.videos.size} video)"
+                adapter.submitList(page.videos)
+                fun paint() {
+                    val on = Follows.isFollowing(this@MainActivity, url)
+                    follow.text = if (on) "Đang theo dõi ✓" else "Theo dõi"
+                    styleChip(follow, !on)
+                }
+                paint()
+                follow.visibility = View.VISIBLE
+                follow.setOnClickListener {
+                    if (Follows.isFollowing(this@MainActivity, url)) {
+                        Follows.remove(this@MainActivity, url)
+                    } else {
+                        Follows.put(this@MainActivity, url, page.name, page.videos, page.avatarUrl)
+                        requestNotificationPermissionIfNeeded()
+                    }
+                    onFollowsChanged()
+                    paint()
+                }
+            }.onFailure { status.text = "Không tải được kênh: ${it.message}" }
+        }
+        dialog.setOnDismissListener { job.cancel() }
+    }
+
     private fun renderHomeList(
         items: List<VideoCard>,
         statusText: String,
         showEmptyCooldown: Boolean
     ) {
         binding.tvHomeStatus.text = statusText
+        updateFollowStrip()
         homeAdapter.submitList(items)
         binding.tvHomeEmpty.visibility = if (showEmptyCooldown) View.VISIBLE else View.GONE
         binding.rvHome.visibility = if (showEmptyCooldown) View.GONE else View.VISIBLE
@@ -1206,8 +1746,22 @@ class MainActivity : AppCompatActivity() {
         updateAbRepeatUi()
     }
 
+    /**
+     * Cử chỉ trên khung video: chạm đôi để tua, đè mép phải để x2,
+     * vuốt dọc nửa trái chỉnh độ sáng, nửa phải chỉnh âm lượng.
+     */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
     private fun setupDoubleTapSeek() {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop * 1.5f
+        var dragging = false
+        var dragIsBrightness = false
+        var dragStartY = 0f
+        var dragStartValue = 0f
+
         val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 val active = controller ?: return false
                 val width = binding.playerContainer.width
@@ -1220,11 +1774,187 @@ class MainActivity : AppCompatActivity() {
                 showSeekFeedback(isLeft)
                 return true
             }
+
+            override fun onLongPress(e: MotionEvent) {
+                val active = controller ?: return
+                if (e.x < binding.playerView.width * 0.76f) return
+                if (!active.isPlaying || active.isCurrentMediaItemLive) return
+                holdingSpeed = true
+                val pitch = if (syncPitch) currentSpeed else 1.0f
+                active.playbackParameters = PlaybackParameters(2.0f, pitch)
+                binding.playerView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                showGestureBadge("2x ▶▶")
+            }
+
+            override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+                val start = e1 ?: return false
+                val height = binding.playerView.height
+                if (holdingSpeed || height <= 0 || e2.pointerCount > 1) return false
+                if (!dragging) {
+                    val dy = abs(e2.y - start.y)
+                    if (dy < slop || dy < abs(e2.x - start.x) * 1.5f) return false
+                    dragging = true
+                    dragIsBrightness = start.x < binding.playerView.width / 2f
+                    dragStartY = e2.y
+                    dragStartValue = if (dragIsBrightness) {
+                        currentBrightness()
+                    } else {
+                        audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toFloat() /
+                            audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+                    }
+                }
+                val value = (dragStartValue + (dragStartY - e2.y) / (height * 0.85f)).coerceIn(0f, 1f)
+                if (dragIsBrightness) {
+                    val attrs = window.attributes
+                    attrs.screenBrightness = value.coerceAtLeast(0.01f)
+                    window.attributes = attrs
+                    showGestureBadge("☀ Độ sáng ${(value * 100).roundToInt()}%")
+                } else {
+                    val max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+                    runCatching {
+                        audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, (value * max).roundToInt(), 0)
+                    }
+                    showGestureBadge("🔊 Âm lượng ${(value * 100).roundToInt()}%")
+                }
+                return true
+            }
         })
 
-        binding.playerView.setOnTouchListener { _, event ->
+        binding.playerView.setOnTouchListener { view, event ->
+            val wasActive = dragging || holdingSpeed
             gestureDetector.onTouchEvent(event)
-            false
+            val active = dragging || holdingSpeed
+            if (active && !wasActive) {
+                view.parent?.requestDisallowInterceptTouchEvent(true)
+                // Hủy cú chạm của PlayerView để không bật/tắt thanh điều khiển
+                val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                view.onTouchEvent(cancel)
+                cancel.recycle()
+            }
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                dragging = false
+                endHoldSpeed()
+                hideGestureBadge()
+            }
+            active || wasActive
+        }
+    }
+
+    private fun currentBrightness(): Float {
+        val own = window.attributes.screenBrightness
+        if (own >= 0f) return own
+        val system = android.provider.Settings.System.getInt(
+            contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128
+        )
+        return (system / 255f).coerceIn(0f, 1f)
+    }
+
+    private fun endHoldSpeed() {
+        if (!holdingSpeed) return
+        holdingSpeed = false
+        applySpeedAndPitch()
+    }
+
+    private fun showGestureBadge(text: String) {
+        val badge = gestureBadge ?: TextView(this).also {
+            it.setBackgroundResource(R.drawable.bg_badge_duration)
+            it.setTextColor(Color.WHITE)
+            it.textSize = 14f
+            it.setTypeface(null, android.graphics.Typeface.BOLD)
+            it.setPadding(dp(14), dp(8), dp(14), dp(8))
+            binding.playerContainer.addView(
+                it,
+                android.widget.FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL)
+                    .apply { topMargin = dp(16) }
+            )
+            gestureBadge = it
+        }
+        badge.text = text
+        badge.visibility = View.VISIBLE
+    }
+
+    private fun hideGestureBadge() {
+        gestureBadge?.visibility = View.GONE
+    }
+
+    /** Khung thông báo đen viền trắng neon. Không hiện đè lên game hay app khác. */
+    private fun showNotice(text: String) {
+        if (isInBackground || isInPictureInPictureMode) return
+        val view = noticeView ?: TextView(this).also {
+            it.background = android.graphics.drawable.LayerDrawable(
+                arrayOf(
+                    android.graphics.drawable.GradientDrawable().apply {
+                        cornerRadius = dp(22).toFloat()
+                        setStroke(dp(4), Color.parseColor("#44FFFFFF"))
+                    },
+                    android.graphics.drawable.GradientDrawable().apply {
+                        cornerRadius = dp(20).toFloat()
+                        setColor(Color.parseColor("#EE000000"))
+                        setStroke(dp(1), Color.WHITE)
+                    }
+                )
+            ).apply { setLayerInset(1, dp(2), dp(2), dp(2), dp(2)) }
+            it.setTextColor(Color.WHITE)
+            it.textSize = 12.5f
+            it.maxLines = 1
+            it.ellipsize = android.text.TextUtils.TruncateAt.END
+            it.setPadding(dp(18), dp(10), dp(18), dp(10))
+            binding.rootFrame.addView(
+                it,
+                android.widget.FrameLayout.LayoutParams(-2, -2, android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL)
+                    .apply { setMargins(dp(24), 0, dp(24), dp(96)) }
+            )
+            noticeView = it
+        }
+        view.text = text
+        view.visibility = View.VISIBLE
+        view.removeCallbacks(hideNotice)
+        view.postDelayed(hideNotice, 2000L)
+    }
+
+    private val hideNotice = Runnable { noticeView?.visibility = View.GONE }
+
+    private fun setupFullscreenButton() {
+        binding.playerView.findViewById<android.widget.ImageButton>(R.id.btnFullscreen)
+            ?.setOnClickListener { setFullscreen(!isFullscreen) }
+    }
+
+    private fun setFullscreen(on: Boolean) {
+        if (isFullscreen == on) return
+        isFullscreen = on
+        val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+        val others = listOf<View>(binding.playerTopBar, binding.controlsContainer, binding.playerDivider, binding.bottomNav)
+        others.forEach { it.visibility = if (on) View.GONE else View.VISIBLE }
+        if (on) {
+            val size = controller?.videoSize
+            val vertical = size != null && size.height > size.width
+            requestedOrientation = if (vertical) {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            } else {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+            bars.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(WindowInsetsCompat.Type.systemBars())
+            binding.rootLayout.setPadding(0, 0, 0, 0)
+            binding.mainContent.setPadding(0, 0, 0, 0)
+            val params = binding.playerContainer.layoutParams
+            params.height = ViewGroup.LayoutParams.MATCH_PARENT
+            binding.playerContainer.layoutParams = params
+        } else {
+            requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            bars.show(WindowInsetsCompat.Type.systemBars())
+            applyNormalPlayerHeight()
+            ViewCompat.requestApplyInsets(binding.rootLayout)
+        }
+        binding.playerView.findViewById<android.widget.ImageButton>(R.id.btnFullscreen)
+            ?.setImageResource(if (on) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!isFullscreen && !isInPictureInPictureMode) {
+            binding.playerContainer.post { if (!isFullscreen && !isInPictureInPictureMode) applyNormalPlayerHeight() }
         }
     }
 
@@ -1289,7 +2019,7 @@ class MainActivity : AppCompatActivity() {
                 .translationY(travelY)
                 .alpha(0f)
                 .setDuration(250L)
-                .setInterpolator(Fps24(250L, android.view.animation.AnticipateInterpolator(2f)))
+                .setInterpolator(android.view.animation.AnticipateInterpolator(2f))
                 .withEndAction {
                     if (dialog.isShowing) dialog.dismiss()
                     after?.invoke()
@@ -1412,7 +2142,7 @@ class MainActivity : AppCompatActivity() {
                 .translationY(0f)
                 .alpha(1f)
                 .setDuration(375L)
-                .setInterpolator(Fps24(375L, android.view.animation.OvershootInterpolator(2.2f)))
+                .setInterpolator(android.view.animation.OvershootInterpolator(2.2f))
                 .start()
             tickerHandler.postDelayed(tickerRunnable, 1000L)
         }
@@ -1461,82 +2191,100 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    /** Hộp thoại cùng kiểu với "Cài đặt video". */
+    private fun showSharpDialog(title: String, section: String, fill: (LinearLayout, android.app.Dialog) -> Unit) {
+        val dialog = android.app.Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val root = layoutInflater.inflate(R.layout.dialog_video_settings, null) as LinearLayout
+        ((root.getChildAt(0) as android.view.ViewGroup).getChildAt(1) as TextView).text = title
+        (root.getChildAt(1) as TextView).text = section
+        root.getChildAt(3).visibility = View.GONE
+        root.findViewById<View>(R.id.settingsGroupUtility).visibility = View.GONE
+        root.findViewById<View>(R.id.btnCloseSettings).setOnClickListener { dialog.dismiss() }
+        root.findViewById<TextView>(R.id.btnDismissSettingsFooter).apply {
+            text = "ĐÓNG"
+            setOnClickListener { dialog.dismiss() }
+        }
+        fill(root.findViewById(R.id.settingsGroupPlayback), dialog)
+        dialog.setContentView(android.widget.ScrollView(this).apply { addView(root) })
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
+        dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.92f).toInt(), -2)
+    }
+
+    private fun addSharpRow(group: LinearLayout, icon: Int, title: String, badge: String, onClick: () -> Unit) {
+        val row = layoutInflater.inflate(R.layout.item_settings_row, group, false)
+        row.findViewById<android.widget.ImageView>(R.id.ivRowIcon).setImageResource(icon)
+        row.findViewById<TextView>(R.id.tvRowTitle).text = title
+        row.findViewById<TextView>(R.id.tvRowBadge).apply {
+            text = badge
+            visibility = if (badge.isEmpty()) View.GONE else View.VISIBLE
+        }
+        row.setOnClickListener { onClick() }
+        group.addView(row)
+    }
+
     private fun showAiRecommendationDialog() {
-        val currentMode = recoEngine.getExploreModeLabel()
-        val currentPrompt = recoEngine.getPrompt().ifBlank { "(Chưa nhập)" }
-        val options = arrayOf(
-            "Nhập Prompt gu cá nhân",
-            "Độ mở rộng gu: $currentMode",
-            "Xem thống kê trí nhớ AI",
-            "Xóa trí nhớ gợi ý"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Gợi ý AI cục bộ")
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> showTastePromptDialog()
-                    1 -> showExploreModeDialog()
-                    2 -> Toast.makeText(this, "${recoEngine.statsSummary()}\nPrompt: $currentPrompt", Toast.LENGTH_LONG).show()
-                    3 -> {
-                        AlertDialog.Builder(this)
-                            .setTitle("Xóa trí nhớ gợi ý?")
-                            .setMessage("Toàn bộ điểm sở thích, từ khóa bắc cầu và prompt gu cá nhân sẽ được đặt lại từ đầu.")
-                            .setPositiveButton("Xóa") { _, _ ->
-                                recoEngine.resetMemory()
-                                scheduleCloudSync()
-                                Toast.makeText(this, "Đã reset trí nhớ gợi ý AI", Toast.LENGTH_SHORT).show()
-                            }
-                            .setNegativeButton("Hủy", null)
-                            .show()
+        showSharpDialog("GỢI Ý AI CỤC BỘ", "GU CỦA BẠN") { group, dialog ->
+            fun go(next: () -> Unit) { dialog.dismiss(); next() }
+            addSharpRow(group, R.drawable.ic_sparkle, "Prompt gu cá nhân",
+                if (recoEngine.getPrompt().isBlank()) "Chưa nhập" else "Đã nhập") { go { showTastePromptDialog() } }
+            addSharpRow(group, R.drawable.ic_search, "Độ mở rộng gu", recoEngine.getExploreModeLabel()) { go { showExploreModeDialog() } }
+            addSharpRow(group, R.drawable.ic_library, "Thống kê trí nhớ AI", "") {
+                Toast.makeText(this, recoEngine.statsSummary(), Toast.LENGTH_LONG).show()
+            }
+            addSharpRow(group, R.drawable.ic_trash, "Xóa trí nhớ gợi ý", "") {
+                go {
+                    showSharpDialog("XÓA TRÍ NHỚ GỢI Ý?", "SỞ THÍCH VÀ PROMPT SẼ ĐẶT LẠI TỪ ĐẦU") { g, d ->
+                        addSharpRow(g, R.drawable.ic_trash, "Xóa luôn", "") {
+                            recoEngine.resetMemory()
+                            homeDirty = true
+                            scheduleCloudSync()
+                            d.dismiss()
+                        }
                     }
                 }
             }
-            .setNegativeButton("Đóng", null)
-            .show()
+        }
     }
 
     private fun showTastePromptDialog() {
-        val input = android.widget.EditText(this).apply {
-            setText(recoEngine.getPrompt())
-            hint = "VD: Ưu tiên dark trap, remix chill; né ballad, quá ồn"
-            minLines = 2
-            maxLines = 4
-            setPadding(36, 28, 36, 28)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Prompt gu cá nhân")
-            .setMessage("Ghi tự nhiên kiểu: \"Ưu tiên ...; né ...\"\nAI nhỏ sẽ tự cộng/trừ điểm video theo prompt này.")
-            .setView(input)
-            .setPositiveButton("Lưu") { _, _ ->
+        showSharpDialog("PROMPT GU CÁ NHÂN", "VD: NHẠC REMIX, MINECRAFT; NÉ BALLAD") { group, dialog ->
+            val input = EditText(this).apply {
+                setText(recoEngine.getPrompt())
+                hint = "Cách nhau bằng dấu phẩy"
+                minLines = 3
+                maxLines = 5
+                gravity = android.view.Gravity.TOP
+                textSize = 14f
+                setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                setHintTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+                setBackgroundResource(R.drawable.bg_settings_row)
+                setPadding(36, 28, 36, 28)
+            }
+            group.addView(input, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 18 })
+            addSharpRow(group, R.drawable.ic_sparkle, "Lưu prompt", "Áp dụng") {
                 recoEngine.setPrompt(input.text?.toString().orEmpty())
+                homeDirty = true
                 scheduleCloudSync()
                 val (pos, neg) = recoEngine.parsePrompt()
-                Toast.makeText(
-                    this,
-                    "Đã lưu (+${pos.size} ưu tiên, -${neg.size} tránh)",
-                    Toast.LENGTH_SHORT
-                ).show()
+                Toast.makeText(this, "Đã lưu (+${pos.size} ưu tiên, -${neg.size} tránh). Về Trang chủ để xem", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
             }
-            .setNegativeButton("Hủy", null)
-            .show()
+        }
     }
 
     private fun showExploreModeDialog() {
-        val labels = arrayOf(
-            "Bám sát (ít lệch khỏi gu cũ)",
-            "Cân bằng (gợi ý + khám phá nhẹ)",
-            "Khám phá rộng (ưu tiên nhánh mới)"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Độ mở rộng gu")
-            .setSingleChoiceItems(labels, recoEngine.getExploreMode()) { dialog, which ->
-                dialog.dismiss()
-                recoEngine.setExploreMode(which)
-                scheduleCloudSync()
-                Toast.makeText(this, "Đã chuyển sang: ${recoEngine.getExploreModeLabel(which)}", Toast.LENGTH_SHORT).show()
+        showSharpDialog("ĐỘ MỞ RỘNG GU", "CHỌN MỨC KHÁM PHÁ") { group, dialog ->
+            listOf("Bám sát gu cũ", "Cân bằng", "Khám phá rộng").forEachIndexed { which, label ->
+                addSharpRow(group, R.drawable.ic_sparkle, label, if (which == recoEngine.getExploreMode()) "Đang chọn" else "") {
+                    recoEngine.setExploreMode(which)
+                    homeDirty = true
+                    scheduleCloudSync()
+                    dialog.dismiss()
+                }
             }
-            .setNegativeButton("Hủy", null)
-            .show()
+        }
     }
 
     private fun showQualityDialog() {
@@ -1608,7 +2356,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyTrackPreferences(activeController: MediaController) {
         val params = activeController.trackSelectionParameters.buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, isAudioOnly)
+            .setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, isAudioOnly || isInBackground)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, selectedSubtitle == null)
             .build()
         activeController.trackSelectionParameters = params
@@ -1678,6 +2427,7 @@ class MainActivity : AppCompatActivity() {
     private fun buildMediaItemForStream(stream: ExtractedStream, subtitle: SubtitleOption?): MediaItem {
         val itemBuilder = MediaItem.Builder()
             .setUri(stream.url)
+            .setMediaId(stream.sourceUrl)
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(stream.title)
@@ -1880,7 +2630,7 @@ class MainActivity : AppCompatActivity() {
                     sleepUntilMs = 0L
                     styleSleepTimerButton()
                     controller?.pause()
-                    Toast.makeText(this@MainActivity, "Đã dừng phát theo hẹn giờ", Toast.LENGTH_SHORT).show()
+                    showNotice("Đã dừng phát theo hẹn giờ")
                     break
                 }
                 updateSettingsHint()
@@ -1953,10 +2703,30 @@ class MainActivity : AppCompatActivity() {
     private fun setupLibraryControls() {
         binding.btnAccountLink.setOnClickListener { showAccountLinkDialog() }
         binding.btnAccountLink.animeTap()
+
+        // 3 nhóm chính: Thư viện / Music Local / Lịch sử video
+        binding.btnSecLibrary.setOnClickListener { refreshLibrary(lastLibSubKey, pushHistory = false) }
+        binding.btnLibLocalMusic.setOnClickListener { refreshLibrary(LocalLibrary.KEY_LOCAL_MUSIC, pushHistory = false) }
         binding.btnLibHistory.setOnClickListener { refreshLibrary(LocalLibrary.KEY_HISTORY, pushHistory = false) }
-        binding.btnLibLiked.setOnClickListener { refreshLibrary(LocalLibrary.KEY_LIKED, pushHistory = false) }
-        binding.btnLibSaved.setOnClickListener { refreshLibrary(LocalLibrary.KEY_SAVED, pushHistory = false) }
-        binding.btnLibDownloads.setOnClickListener { refreshLibrary(LocalLibrary.KEY_DOWNLOADS, pushHistory = false) }
+
+        // Nhóm con trong Thư viện: Playlist / Đã thích / Đã lưu / Đã tải
+        binding.btnLibPlaylists.setOnClickListener {
+            lastLibSubKey = LocalLibrary.KEY_PLAYLISTS
+            refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
+        }
+        binding.btnLibLiked.setOnClickListener {
+            lastLibSubKey = LocalLibrary.KEY_LIKED
+            refreshLibrary(LocalLibrary.KEY_LIKED, pushHistory = false)
+        }
+        binding.btnLibSaved.setOnClickListener {
+            lastLibSubKey = LocalLibrary.KEY_SAVED
+            refreshLibrary(LocalLibrary.KEY_SAVED, pushHistory = false)
+        }
+        binding.btnLibDownloads.setOnClickListener {
+            lastLibSubKey = LocalLibrary.KEY_DOWNLOADS
+            refreshLibrary(LocalLibrary.KEY_DOWNLOADS, pushHistory = false)
+        }
+        binding.btnCreatePlaylist.setOnClickListener { showCreatePlaylistDialog() }
 
         binding.btnClearHistory.setOnClickListener {
             AlertDialog.Builder(this)
@@ -1985,17 +2755,59 @@ class MainActivity : AppCompatActivity() {
         }
         currentLibKey = key
         currentScreen = ScreenState.Library(key)
-        styleChip(binding.btnLibHistory, key == LocalLibrary.KEY_HISTORY)
+
+        val isLocalMusic = key == LocalLibrary.KEY_LOCAL_MUSIC
+        val isHistory = key == LocalLibrary.KEY_HISTORY
+        val isLibrarySection = !isLocalMusic && !isHistory
+
+        styleChip(binding.btnSecLibrary, isLibrarySection)
+        styleChip(binding.btnLibLocalMusic, isLocalMusic)
+        styleChip(binding.btnLibHistory, isHistory)
+
+        binding.libSubChipsRow.visibility = if (isLibrarySection) View.VISIBLE else View.GONE
+        styleChip(binding.btnLibPlaylists, key == LocalLibrary.KEY_PLAYLISTS)
         styleChip(binding.btnLibLiked, key == LocalLibrary.KEY_LIKED)
         styleChip(binding.btnLibSaved, key == LocalLibrary.KEY_SAVED)
         styleChip(binding.btnLibDownloads, key == LocalLibrary.KEY_DOWNLOADS)
+        binding.btnCreatePlaylist.visibility =
+            if (key == LocalLibrary.KEY_PLAYLISTS) View.VISIBLE else View.GONE
 
-        val list = library.getList(key)
-        libraryAdapter.submitGrouped(list, showTime = (key == LocalLibrary.KEY_HISTORY))
-        binding.tvLibCount.text = "${list.size} video"
+        if (isLocalMusic) {
+            if (!LocalMusicHelper.hasPermission(this)) {
+                libraryAdapter.submitGrouped(emptyList(), showTime = false)
+                binding.tvLibCount.text = "Chưa có quyền đọc nhạc"
+                binding.tvLibEmpty.visibility = View.VISIBLE
+                binding.btnClearHistory.visibility = View.GONE
+                ActivityCompat.requestPermissions(this, arrayOf(LocalMusicHelper.requiredPermission()), REQ_AUDIO_PERM)
+                return
+            }
+            lifecycleScope.launch {
+                localMusicCache = LocalMusicHelper.scanAudio(this@MainActivity)
+                if (currentLibKey == LocalLibrary.KEY_LOCAL_MUSIC) {
+                    libraryAdapter.submitGrouped(localMusicCache, showTime = false)
+                    binding.tvLibCount.text = "${localMusicCache.size} bài nhạc trên máy"
+                    binding.tvLibEmpty.visibility = if (localMusicCache.isEmpty()) View.VISIBLE else View.GONE
+                    binding.btnClearHistory.visibility = View.GONE
+                }
+            }
+            return
+        }
+
+        val list = if (key == LocalLibrary.KEY_PLAYLISTS) {
+            library.getAllPlaylistItemsFlattened()
+        } else {
+            library.getList(key)
+        }
+        libraryAdapter.submitGrouped(list, showTime = isHistory)
+        binding.tvLibCount.text = if (key == LocalLibrary.KEY_PLAYLISTS) {
+            val plCount = library.getPlaylistNames().size
+            "$plCount playlist • ${list.size} video"
+        } else {
+            "${list.size} video"
+        }
         binding.tvLibEmpty.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
         binding.btnClearHistory.visibility =
-            if (key == LocalLibrary.KEY_HISTORY && list.isNotEmpty()) View.VISIBLE else View.GONE
+            if (isHistory && list.isNotEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun updateSpeedUi() {
@@ -2036,6 +2848,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadAndPlay(url: String, pushHistory: Boolean, titleHint: String = "") {
+        if (url.startsWith("content://") || url.startsWith("file://")) {
+            val mediaItem = MediaItem.Builder()
+                .setUri(Uri.parse(url))
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(titleHint.ifBlank { "Nhạc trên máy" })
+                        .setArtist("Music Local")
+                        .build()
+                )
+                .build()
+            controller?.setMediaItem(mediaItem)
+            controller?.prepare()
+            controller?.play()
+            activeVideoUrl = url
+            activeVideoTitle = titleHint.ifBlank { "Nhạc trên máy" }
+            binding.tvStatus.text = activeVideoTitle
+            binding.tvPlayerTopTitle.text = activeVideoTitle
+            binding.tvPlayerChannel.text = "Music Local • Ngoại tuyến"
+            binding.audioOnlyOverlay.visibility = View.VISIBLE
+            binding.tvAudioOnlyTitle.text = activeVideoTitle
+            binding.videoTransitionOverlay.visibility = View.GONE
+            binding.tvErrorBanner.visibility = View.GONE
+            return
+        }
         val normalizedUrl = YouTubeUrlUtils.normalizeUrl(url)
         if (pushHistory) {
             pushCurrentStateBefore(ScreenState.Player(normalizedUrl, titleHint))
@@ -2064,6 +2900,7 @@ class MainActivity : AppCompatActivity() {
 
         val transitionStartMs = System.currentTimeMillis()
         binding.tvTransitionTitle.text = titleHint.ifBlank { "Đang chuyển video..." }
+        binding.videoTransitionOverlay.animate().cancel()
         binding.videoTransitionOverlay.alpha = 1f
         binding.videoTransitionOverlay.visibility = View.VISIBLE
 
@@ -2077,10 +2914,11 @@ class MainActivity : AppCompatActivity() {
         binding.tvStatus.text = "Đang lấy link video..."
         binding.tvPlayerTopTitle.text = titleHint.ifBlank { "Đang tải video..." }
         binding.playerMetaRow.visibility = View.GONE
+        channelRow?.visibility = View.GONE
         applyAudioOnlyVisual()
 
         extractJob = lifecycleScope.launch {
-            YouTubeExtractor.extract(normalizedUrl).onSuccess { stream ->
+            extractWithRetry(normalizedUrl).onSuccess { stream ->
                 currentStream = stream
                 activeVideoUrl = stream.sourceUrl
                 activeVideoTitle = stream.title
@@ -2127,7 +2965,7 @@ class MainActivity : AppCompatActivity() {
                 if (stream.isLive && autoAudioOnLive && !isAudioOnly) {
                     audioOnlyFromLive = true
                     isAudioOnly = true
-                    Toast.makeText(this@MainActivity, "Live: đã tự chuyển sang Chỉ nhạc", Toast.LENGTH_SHORT).show()
+                    showNotice("Live: đã tự chuyển sang Chỉ nhạc")
                 }
                 binding.playerMetaRow.visibility = View.VISIBLE
                 renderChapters(stream.chapters)
@@ -2142,10 +2980,16 @@ class MainActivity : AppCompatActivity() {
                     }.start()
                 }
 
+                pendingStartMs = if (stream.isLive) 0L else WatchProgress.position(this@MainActivity, stream.sourceUrl)
+                if (pendingStartMs > 0L) {
+                    showNotice("Xem tiếp từ ${formatTimeMs(pendingStartMs)}")
+                }
+                showVideoStats(stream)
+                showChannelRow(stream)
                 val mediaItem = buildMediaItemForStream(stream, selectedSubtitle)
                 val activeController = controller
                 if (activeController != null) {
-                    activeController.setMediaItem(mediaItem)
+                    activeController.setMediaItem(mediaItem, pendingStartMs)
                     activeController.repeatMode = if (repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                     applyTrackPreferences(activeController)
                     activeController.prepare()
@@ -2161,6 +3005,38 @@ class MainActivity : AppCompatActivity() {
                 binding.tvErrorBanner.text = "Lỗi trích xuất: ${err.message ?: "Không rõ nguyên nhân"}"
                 binding.tvErrorBanner.visibility = View.VISIBLE
             }
+        }
+    }
+
+    /** Vòng xoay trắng bao quanh nút phát khi video đang tải. */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun setupBufferingSpinner() {
+        val spinner = binding.playerView.findViewById<android.widget.ProgressBar>(androidx.media3.ui.R.id.exo_buffering) ?: return
+        val size = (88 * resources.displayMetrics.density).toInt()
+        spinner.layoutParams = spinner.layoutParams.apply {
+            width = size
+            height = size
+        }
+        spinner.indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+    }
+
+    private suspend fun extractWithRetry(url: String): Result<ExtractedStream> {
+        val wakeLock = (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "tgy:extract")
+        wakeLock.setReferenceCounted(false)
+        wakeLock.acquire(120_000L)
+        try {
+            var result = YouTubeExtractor.extract(url)
+            var attempt = 0
+            while (result.isFailure && attempt < 2) {
+                attempt++
+                delay(2000L * attempt)
+                result = YouTubeExtractor.extract(url)
+            }
+            return result
+        } finally {
+            // Giữ thêm vài giây để trình phát kịp bắt đầu tải
+            wakeLock.acquire(10_000L)
         }
     }
 
@@ -2217,9 +3093,22 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private var hasShownLaunchSplash = false
+        private const val CAT_ALL = 0
+        private const val CAT_MUSIC = 1
+        private const val CAT_GAME = 2
+        private const val CAT_LIVE = 3
+        private const val CAT_FOLLOW = 4
+        private val CATEGORY_QUERIES = listOf(
+            emptyList(),
+            listOf("nhạc hot việt nam", "nhạc mới nhất", "nhạc trẻ remix", "music mix"),
+            listOf("game việt nam", "gameplay mới", "minecraft việt nam", "liên quân highlight"),
+            listOf("đang trực tiếp", "live stream việt nam", "trực tiếp game", "live nhạc")
+        )
         private const val TAB_HOME = 0
-        private const val TAB_PLAYER = 1
-        private const val TAB_LIBRARY = 2
+        private const val TAB_SHORTS = 1
+        private const val TAB_PLAYER = 2
+        private const val TAB_LIBRARY = 3
+        private const val REQ_AUDIO_PERM = 2002
         private const val MAX_BACK_STACK = 25
         private const val DEFAULT_TRENDING_STATUS = "Đề xuất hôm nay"
     }
@@ -2311,5 +3200,190 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Hủy", null)
             .show()
+    }
+
+    private fun setupShorts() {
+        shortsPlayer = ExoPlayer.Builder(this).build().apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+            volume = 1f
+        }
+        shortsPlayerView = PlayerView(this).apply {
+            useController = false
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            player = shortsPlayer
+        }
+
+        shortsAdapter = ShortsAdapter(
+            scope = lifecycleScope,
+            isLiked = { url -> library.contains(LocalLibrary.KEY_LIKED, url) },
+            isSaved = { url -> library.contains(LocalLibrary.KEY_SAVED, url) },
+            isMuted = { shortsMuted },
+            onTapTogglePlay = {
+                shortsPlayer?.let { p ->
+                    if (p.isPlaying) p.pause() else p.play()
+                }
+            },
+            onLike = { card ->
+                val liked = library.toggle(LocalLibrary.KEY_LIKED, card)
+                if (liked) recoEngine.recordPositiveSignal(card, 3.0f)
+                scheduleCloudSync()
+                liked
+            },
+            onSave = { card ->
+                val saved = library.toggle(LocalLibrary.KEY_SAVED, card)
+                if (saved) recoEngine.recordPositiveSignal(card, 2.5f)
+                scheduleCloudSync()
+                saved
+            },
+            onToggleMute = {
+                shortsMuted = !shortsMuted
+                shortsPlayer?.volume = if (shortsMuted) 0f else 1f
+                shortsMuted
+            },
+            onOpenFull = { card ->
+                shortsPlayer?.pause()
+                switchTab(TAB_PLAYER)
+                loadAndPlay(card.url, pushHistory = false, titleHint = card.title)
+                updateBackButtonsVisibility()
+            }
+        )
+
+        binding.vpShorts.adapter = shortsAdapter
+        binding.vpShorts.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            override fun onPageSelected(position: Int) {
+                super.onPageSelected(position)
+                if (currentTab == TAB_SHORTS) {
+                    playShortAt(position)
+                }
+            }
+        })
+
+        fun selectTopic(topic: String) {
+            shortsTopic = topic
+            styleChip(binding.chipShortsForYou, topic == "foryou")
+            styleChip(binding.chipShortsFun, topic == "fun")
+            styleChip(binding.chipShortsMusic, topic == "music")
+            styleChip(binding.chipShortsStudy, topic == "study")
+            loadShortsFeed(topic)
+        }
+
+        binding.chipShortsForYou.setOnClickListener { selectTopic("foryou") }
+        binding.chipShortsFun.setOnClickListener { selectTopic("fun") }
+        binding.chipShortsMusic.setOnClickListener { selectTopic("music") }
+        binding.chipShortsStudy.setOnClickListener { selectTopic("study") }
+        binding.btnRefreshShorts.setOnClickListener { loadShortsFeed(shortsTopic) }
+    }
+
+    private fun loadShortsFeed(topic: String) {
+        shortsLoadJob?.cancel()
+        shortsLoadedOnce = true
+        binding.tvShortsStatus.text = "Đang tải Shorts..."
+        binding.tvShortsStatus.visibility = View.VISIBLE
+
+        val query = when (topic) {
+            "fun" -> "hài hước giải trí vietnam #shorts"
+            "music" -> "nhạc hay remix cover #shorts"
+            "study" -> "mẹo học tập kiến thức nhanh #shorts"
+            else -> {
+                val q = recoEngine.nextDiscoveryQuery(0, listOf("viral vietnam #shorts", "trending #shorts"))
+                if (q.contains("short", ignoreCase = true)) q else "$q #shorts"
+            }
+        }
+
+        shortsLoadJob = lifecycleScope.launch {
+            val res = YouTubeExtractor.search(query)
+            res.onSuccess { list ->
+                val shortItems = list.filter { !it.isLive && (it.durationSec <= 0L || it.durationSec <= 120L) }
+                val finalItems = if (shortItems.isNotEmpty()) shortItems else list.filter { !it.isLive }
+                shortsAdapter.submitList(finalItems)
+                binding.tvShortsStatus.visibility = if (finalItems.isEmpty()) View.VISIBLE else View.GONE
+                if (finalItems.isEmpty()) {
+                    binding.tvShortsStatus.text = "Không tìm thấy video ngắn. Bấm làm mới nhé!"
+                } else {
+                    binding.vpShorts.setCurrentItem(0, false)
+                    binding.vpShorts.post {
+                        if (currentTab == TAB_SHORTS) playShortAt(0)
+                    }
+                }
+            }.onFailure {
+                binding.tvShortsStatus.text = "Lỗi tải Shorts. Bấm làm mới để thử lại."
+                binding.tvShortsStatus.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun playShortAt(position: Int) {
+        val card = shortsAdapter.getItem(position) ?: return
+        val pv = shortsPlayerView ?: return
+        val sp = shortsPlayer ?: return
+
+        shortsExtractJob?.cancel()
+        sp.stop()
+
+        val holder = shortsAdapter.getHolder(position)
+        if (holder != null) {
+            (pv.parent as? ViewGroup)?.removeView(pv)
+            holder.playerHost.addView(
+                pv,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            holder.pbLoading.visibility = View.VISIBLE
+            holder.ivThumb.visibility = View.VISIBLE
+        }
+
+        shortsExtractJob = lifecycleScope.launch {
+            val res = YouTubeExtractor.extract(card.url)
+            res.onSuccess { stream ->
+                if (currentTab != TAB_SHORTS || binding.vpShorts.currentItem != position) return@onSuccess
+                sp.setMediaItem(MediaItem.fromUri(stream.url))
+                sp.volume = if (shortsMuted) 0f else 1f
+                sp.prepare()
+                sp.play()
+                shortsAdapter.getHolder(position)?.let { h ->
+                    h.pbLoading.visibility = View.GONE
+                    h.ivThumb.visibility = View.GONE
+                }
+                library.addToHistory(card)
+                scheduleCloudSync(delayMs = 4000L)
+            }.onFailure {
+                shortsAdapter.getHolder(position)?.pbLoading?.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun showCreatePlaylistDialog() {
+        val input = EditText(this).apply {
+            hint = "Tên playlist mới (vd: Nhạc học bài)"
+            setPadding(32, 24, 32, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Tạo playlist mới")
+            .setView(input)
+            .setPositiveButton("Tạo") { _, _ ->
+                val name = input.text?.toString().orEmpty().trim()
+                if (library.createPlaylist(name)) {
+                    Toast.makeText(this, "Đã tạo playlist \"$name\"", Toast.LENGTH_SHORT).show()
+                    scheduleCloudSync()
+                    refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
+                } else {
+                    Toast.makeText(this, "Tên playlist trống hoặc đã tồn tại", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_AUDIO_PERM && LocalMusicHelper.hasPermission(this)) {
+            refreshLibrary(LocalLibrary.KEY_LOCAL_MUSIC, pushHistory = false)
+        }
     }
 }
