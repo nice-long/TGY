@@ -186,6 +186,32 @@ object YouTubeExtractor {
                 .dedupByVideoId(excludeKey = currentKey)
                 .take(20)
 
+            val previewFrameset = runCatching {
+                info.previewFrames
+                    .filter { fs ->
+                        fs.urls.isNotEmpty() &&
+                            fs.frameWidth > 0 &&
+                            fs.frameHeight > 0 &&
+                            fs.totalCount > 0 &&
+                            fs.durationPerFrame > 0 &&
+                            fs.framesPerPageX > 0 &&
+                            fs.framesPerPageY > 0
+                    }
+                    .sortedByDescending { if (it.frameWidth in 120..320) 1_000_000 + it.frameWidth else it.frameWidth }
+                    .firstOrNull()
+                    ?.let { fs ->
+                        StoryboardFrameset(
+                            urls = fs.urls,
+                            frameWidth = fs.frameWidth,
+                            frameHeight = fs.frameHeight,
+                            totalCount = fs.totalCount,
+                            durationPerFrameMs = fs.durationPerFrame,
+                            framesPerPageX = fs.framesPerPageX,
+                            framesPerPageY = fs.framesPerPageY
+                        )
+                    }
+            }.getOrNull()
+
             ExtractedStream(
                 title = info.name ?: "TGY Video",
                 url = url,
@@ -208,7 +234,8 @@ object YouTubeExtractor {
                 viewCount = info.viewCount,
                 likeCount = info.likeCount,
                 channelUrl = info.uploaderUrl ?: "",
-                channelAvatarUrl = info.uploaderAvatars.lastOrNull()?.url ?: ""
+                channelAvatarUrl = info.uploaderAvatars.lastOrNull()?.url ?: "",
+                previewFrameset = previewFrameset
             )
         }
     }

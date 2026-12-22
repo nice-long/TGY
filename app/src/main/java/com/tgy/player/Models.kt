@@ -35,6 +35,16 @@ data class VideoChapter(
     val startTimeSec: Long
 )
 
+data class StoryboardFrameset(
+    val urls: List<String>,
+    val frameWidth: Int,
+    val frameHeight: Int,
+    val totalCount: Int,
+    val durationPerFrameMs: Int,
+    val framesPerPageX: Int,
+    val framesPerPageY: Int
+)
+
 data class ExtractedStream(
     val title: String,
     val url: String,
@@ -55,7 +65,8 @@ data class ExtractedStream(
     val viewCount: Long = -1L,
     val likeCount: Long = -1L,
     val channelUrl: String = "",
-    val channelAvatarUrl: String = ""
+    val channelAvatarUrl: String = "",
+    val previewFrameset: StoryboardFrameset? = null
 )
 
 data class FeedFilterResult(

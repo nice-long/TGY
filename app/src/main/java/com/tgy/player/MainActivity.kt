@@ -6,6 +6,13 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.ActivityCompat
 import android.app.PictureInPictureParams
+import android.app.PendingIntent
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.graphics.drawable.Icon
+import android.view.WindowManager
+import androidx.media3.exoplayer.DefaultLoadControl
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -211,7 +218,82 @@ class MainActivity : AppCompatActivity() {
         "electronic energy mix"
     )
 
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val c = controller ?: return
+            when (intent?.action) {
+                ACTION_PIP_REW10 -> c.seekTo((c.currentPosition - 10_000L).coerceAtLeast(0L))
+                ACTION_PIP_PLAY_PAUSE -> if (c.isPlaying) c.pause() else c.play()
+                ACTION_PIP_FF10 -> {
+                    val d = c.duration
+                    val next = c.currentPosition + 10_000L
+                    c.seekTo(if (d > 0L) next.coerceAtMost(d) else next)
+                }
+            }
+            if (isInPictureInPictureMode) {
+                runCatching { setPictureInPictureParams(buildPipParams()) }
+            }
+        }
+    }
+
+    private fun updateKeepScreenOn() {
+        val mainPlaying = controller?.isPlaying == true && !isAudioOnly &&
+            (currentTab == TAB_PLAYER || isInPictureInPictureMode)
+        val shortPlaying = shortsPlayer?.isPlaying == true && currentTab == TAB_SHORTS
+        if (mainPlaying || shortPlaying) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun buildPipParams(): PictureInPictureParams {
+        val isPlaying = controller?.isPlaying == true
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+        fun pi(action: String, reqCode: Int): PendingIntent {
+            val intent = Intent(action).setPackage(packageName)
+            return PendingIntent.getBroadcast(this, reqCode, intent, flags)
+        }
+
+        val actions = listOf(
+            RemoteAction(
+                Icon.createWithResource(this, R.drawable.ic_pip_rew10),
+                "Lùi 10s",
+                "Tua lùi 10 giây",
+                pi(ACTION_PIP_REW10, 101)
+            ),
+            RemoteAction(
+                Icon.createWithResource(this, if (isPlaying) R.drawable.ic_pip_pause else R.drawable.ic_pip_play),
+                if (isPlaying) "Tạm dừng" else "Phát",
+                if (isPlaying) "Tạm dừng video" else "Phát video",
+                pi(ACTION_PIP_PLAY_PAUSE, 102)
+            ),
+            RemoteAction(
+                Icon.createWithResource(this, R.drawable.ic_pip_ff10),
+                "Tới 10s",
+                "Tua tới 10 giây",
+                pi(ACTION_PIP_FF10, 103)
+            )
+        )
+
+        return PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .setActions(actions)
+            .build()
+    }
+
+    private var pipReceiverRegistered = false
+
     private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            updateKeepScreenOn()
+            updateMiniPlayerUi()
+            if (isInPictureInPictureMode) {
+                runCatching { setPictureInPictureParams(buildPipParams()) }
+            }
+        }
+
         override fun onPlayerError(error: PlaybackException) {
             // Bộ giải mã đôi khi lỗi ở video đầu tiên: tự chuẩn bị lại 1 lần cho mỗi video
             val decodeError = error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
@@ -266,6 +348,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val pipFilter = IntentFilter().apply {
+            addAction(ACTION_PIP_REW10)
+            addAction(ACTION_PIP_PLAY_PAUSE)
+            addAction(ACTION_PIP_FF10)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(pipActionReceiver, pipFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(pipActionReceiver, pipFilter)
+        }
+        pipReceiverRegistered = true
         PlaybackService.onSkipNext = { playNextRelatedVideo() }
         PlaybackService.onSkipPrevious = { playPreviousVideo() }
         enableEdgeToEdge(
@@ -436,7 +529,7 @@ class MainActivity : AppCompatActivity() {
             binding.libraryHeader.setPadding(
                 libHdrBaseLeft, libHdrBaseTop + bars.top, libHdrBaseRight, libHdrBaseBottom
             )
-            binding.shortsTopBar.setPadding(binding.shortsTopBar.paddingLeft, shortsTopBaseTop + statusBar.top, binding.shortsTopBar.paddingRight, binding.shortsTopBar.paddingBottom)
+            binding.shortsTopBar.setPadding(binding.shortsTopBar.paddingLeft, shortsTopBaseTop + bars.top, binding.shortsTopBar.paddingRight, binding.shortsTopBar.paddingBottom)
             binding.playerTopBar.setPadding(
                 playerTopBaseLeft, playerTopBaseTop + bars.top, playerTopBaseRight, playerTopBaseBottom
             )
@@ -968,6 +1061,18 @@ class MainActivity : AppCompatActivity() {
         loadAndPlay(previous.first, pushHistory = false, titleHint = previous.second)
     }
 
+    override fun onResume() {
+        super.onResume()
+        updateKeepScreenOn()
+    }
+
+    override fun onPause() {
+        if (!isInPictureInPictureMode) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        super.onPause()
+    }
+
     override fun onDestroy() {
         PlaybackService.onSkipNext = null
         PlaybackService.onSkipPrevious = null
@@ -982,6 +1087,10 @@ class MainActivity : AppCompatActivity() {
         controller = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
+        if (pipReceiverRegistered) {
+            runCatching { unregisterReceiver(pipActionReceiver) }
+            pipReceiverRegistered = false
+        }
         super.onDestroy()
     }
 
@@ -1104,6 +1213,7 @@ class MainActivity : AppCompatActivity() {
             if (isHomeSearchMode) homeSearchScrollState = scroll else homeTrendingScrollState = scroll
         }
         currentTab = tab
+        updateKeepScreenOn()
         val pages = listOf(binding.tabHome, binding.tabShorts, binding.tabPlayer, binding.tabLibrary) // đúng thứ tự TAB_*
         pages.forEach {
             it.animate().cancel()
@@ -3133,10 +3243,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun enterPip() {
-        val params = PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(16, 9))
-            .build()
-        enterPictureInPictureMode(params)
+        enterPictureInPictureMode(buildPipParams())
+        updateKeepScreenOn()
     }
 
     override fun onUserLeaveHint() {
@@ -3173,9 +3281,13 @@ class MainActivity : AppCompatActivity() {
             applyNormalPlayerHeight()
             ViewCompat.requestApplyInsets(binding.rootLayout)
         }
+        updateKeepScreenOn()
     }
 
     companion object {
+        private const val ACTION_PIP_REW10 = "com.tgy.player.action.PIP_REW10"
+        private const val ACTION_PIP_PLAY_PAUSE = "com.tgy.player.action.PIP_PLAY_PAUSE"
+        private const val ACTION_PIP_FF10 = "com.tgy.player.action.PIP_FF10"
         private var hasShownLaunchSplash = false
         private const val CAT_ALL = 0
         private const val CAT_MUSIC = 1
@@ -3286,11 +3398,28 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun setupShorts() {
-        shortsPlayer = ExoPlayer.Builder(this).build().apply {
-            repeatMode = Player.REPEAT_MODE_ONE
-            volume = 1f
-        }
+        val shortsLoadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                2_000, // minBufferMs
+                15_000, // maxBufferMs
+                500, // bufferForPlaybackMs (phát cực nhanh ~0.5s)
+                1_000 // bufferForPlaybackAfterRebufferMs
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        shortsPlayer = ExoPlayer.Builder(this)
+            .setLoadControl(shortsLoadControl)
+            .build().apply {
+                repeatMode = Player.REPEAT_MODE_ONE
+                volume = 1f
+                addListener(object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        updateKeepScreenOn()
+                    }
+                })
+            }
         shortsPlayerView = PlayerView(this).apply {
             useController = false
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -3431,14 +3560,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun pickBestShortUrl(stream: ExtractedStream): String {
-        val muxed = stream.qualityOptions.filter { it.url.isNotBlank() }.maxByOrNull { it.height }?.url ?: stream.url
-        // "video\naudio": luồng HD tách tiếng
-        return if (stream.hdVideoUrl.isNotBlank() && stream.hdAudioUrl.isNotBlank())
-            stream.hdVideoUrl + "\n" + stream.hdAudioUrl else muxed
+        val directOpts = stream.qualityOptions.filter { !it.isHls && it.url.isNotBlank() }
+        // Ưu tiên luồng MP4 gộp sẵn 360p-720p: load nhanh gấp nhiều lần so với 1080p tách tiếng
+        val fastMuxed = directOpts.filter { it.height in 360..720 }.maxByOrNull { it.height }?.url
+            ?: directOpts.filter { it.height in 1..359 }.maxByOrNull { it.height }?.url
+            ?: directOpts.minByOrNull { if (it.height > 0) it.height else Int.MAX_VALUE }?.url
+        if (!fastMuxed.isNullOrBlank()) return fastMuxed
+        if (stream.hdVideoUrl.isNotBlank() && stream.hdAudioUrl.isNotBlank()) {
+            return stream.hdVideoUrl + "\n" + stream.hdAudioUrl
+        }
+        return stream.url
     }
 
     private fun preloadShortsAround(position: Int) {
-        val targets = listOf(position + 1, position + 2)
+        val targets = listOf(position + 1, position + 2, position + 3)
         for (idx in targets) {
             val card = shortsAdapter.getItem(idx) ?: continue
             val key = YouTubeUrlUtils.dedupKey(card.url)
@@ -3635,7 +3770,7 @@ class MainActivity : AppCompatActivity() {
             binding.miniPlayerBar.visibility = View.GONE
         }
 
-        val timeBar = binding.playerView.findViewById<ZigzagTimeBar>(R.id.exo_progress)
+        val timeBar = binding.playerView.findViewById<ZigzagTimeBar>(androidx.media3.ui.R.id.exo_progress)
         val previewCard = binding.playerView.findViewById<View>(R.id.scrubPreviewCard)
         val previewThumb = binding.playerView.findViewById<android.widget.ImageView>(R.id.ivScrubPreviewThumb)
         val previewTime = binding.playerView.findViewById<TextView>(R.id.tvScrubPreviewTime)
@@ -3653,19 +3788,37 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         String.format(java.util.Locale.US, "%d:%02d", mm, ss)
                     }
-                    val thumbUrl = currentStream?.thumbnailUrl.orEmpty()
-                    if (thumbUrl.isNotBlank() && previewThumb != null && previewThumb.tag != thumbUrl) {
-                        previewThumb.tag = thumbUrl
-                        val cached = Images.cache.get(thumbUrl)
-                        if (cached != null) {
-                            previewThumb.setImageBitmap(cached)
-                        } else {
-                            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                val bmp = runCatching { Images.download(thumbUrl, 320) }.getOrNull()
-                                if (bmp != null) {
-                                    Images.cache.put(thumbUrl, bmp)
-                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                        if (previewThumb.tag == thumbUrl) previewThumb.setImageBitmap(bmp)
+                    val frameset = currentStream?.previewFrameset
+                    if (frameset != null && previewThumb != null) {
+                        val hit = StoryboardPreviewCache.getCachedFrame(frameset, posMs)
+                        val frameKey = "sb:${currentStream?.videoId ?: activeVideoUrl}:${hit?.first ?: -1}"
+                        if (hit?.second != null) {
+                            previewThumb.tag = frameKey
+                            previewThumb.setImageBitmap(hit.second)
+                        } else if (previewThumb.tag != frameKey) {
+                            previewThumb.tag = frameKey
+                            lifecycleScope.launch {
+                                val bmp = StoryboardPreviewCache.loadFrame(frameset, posMs)
+                                if (bmp != null && previewThumb.tag == frameKey) {
+                                    previewThumb.setImageBitmap(bmp)
+                                }
+                            }
+                        }
+                    } else {
+                        val thumbUrl = currentStream?.thumbnailUrl.orEmpty()
+                        if (thumbUrl.isNotBlank() && previewThumb != null && previewThumb.tag != thumbUrl) {
+                            previewThumb.tag = thumbUrl
+                            val cached = Images.cache.get(thumbUrl)
+                            if (cached != null) {
+                                previewThumb.setImageBitmap(cached)
+                            } else {
+                                lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    val bmp = runCatching { Images.download(thumbUrl, 320) }.getOrNull()
+                                    if (bmp != null) {
+                                        Images.cache.put(thumbUrl, bmp)
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                            if (previewThumb.tag == thumbUrl) previewThumb.setImageBitmap(bmp)
+                                        }
                                     }
                                 }
                             }
