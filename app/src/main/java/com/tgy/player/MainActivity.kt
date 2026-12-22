@@ -3058,17 +3058,17 @@ class MainActivity : AppCompatActivity() {
                 binding.tvLibCount.text = "Playlist: $selectedPl (${plItems.size} video)"
                 binding.tvLibEmpty.visibility = if (plItems.isEmpty()) View.VISIBLE else View.GONE
                 binding.btnClearHistory.visibility = View.VISIBLE
-                binding.btnClearHistory.text = "← Playlist"
+                binding.tvClearHistoryAction.text = "← Playlist"
                 binding.btnClearHistory.setOnClickListener {
                     activePlaylistName = null
-                    binding.btnClearHistory.text = "Xóa hết"
+                    binding.tvClearHistoryAction.text = "Xóa hết"
                     refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
                 }
                 return
             }
         }
 
-        binding.btnClearHistory.text = "Xóa hết"
+        binding.tvClearHistoryAction.text = "Xóa hết"
         binding.btnClearHistory.setOnClickListener {
             library.clearKey(LocalLibrary.KEY_HISTORY)
             refreshLibrary(LocalLibrary.KEY_HISTORY, pushHistory = false)
