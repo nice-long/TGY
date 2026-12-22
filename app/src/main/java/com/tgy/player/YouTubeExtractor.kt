@@ -8,6 +8,7 @@ import org.schabi.newpipe.extractor.kiosk.KioskInfo
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.StreamType
 
 object YouTubeExtractor {
 
@@ -19,7 +20,8 @@ object YouTubeExtractor {
             url = normalizedUrl,
             channel = uploaderName ?: "YouTube",
             thumbnailUrl = thumb,
-            durationSec = duration
+            durationSec = duration,
+            isLive = (streamType == StreamType.LIVE_STREAM)
         )
     }
 
@@ -68,6 +70,7 @@ object YouTubeExtractor {
                 .maxByOrNull { it.height }
 
             val hls = info.hlsUrl?.takeIf { it.isNotBlank() }
+            val isLiveStream = info.streamType == StreamType.LIVE_STREAM
 
             val audioOnly = info.audioStreams
                 .filter { !it.content.isNullOrBlank() }
@@ -97,9 +100,10 @@ object YouTubeExtractor {
             }
 
             val (url, tag, isHls) = when {
+                isLiveStream && hls != null -> Triple(hls, "LIVE • HLS", true)
                 muxedMp4 != null -> Triple(muxedMp4.content, "MP4 ${muxedMp4.height}p", false)
                 anyMuxed != null -> Triple(anyMuxed.content, "${anyMuxed.format?.name ?: "VID"} ${anyMuxed.height}p", false)
-                hls != null -> Triple(hls, "HLS LIVE/HD", true)
+                hls != null -> Triple(hls, if (isLiveStream) "LIVE • HLS" else "HLS HD", true)
                 audioOnly != null -> Triple(audioOnly.content, "Audio ${audioOnly.averageBitrate}kbps", false)
                 else -> error("Không có luồng phát hợp lệ")
             }
@@ -159,7 +163,8 @@ object YouTubeExtractor {
                 videoId = videoId,
                 subtitles = subtitles,
                 chapters = chapters,
-                qualityOptions = qualityOptions
+                qualityOptions = qualityOptions,
+                isLive = isLiveStream
             )
         }
     }

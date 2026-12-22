@@ -2,6 +2,7 @@ package com.tgy.player
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.util.LruCache
 import android.view.LayoutInflater
 import android.view.View
@@ -32,8 +33,8 @@ class VideoAdapter(
             val h = sec / 3600
             val m = (sec % 3600) / 60
             val s = sec % 60
-            return if (h > 0) String.format("%d:%02d:%02d", h, m, s)
-            else String.format("%d:%02d", m, s)
+            return if (h > 0) String.format(java.util.Locale.US, "%d:%02d:%02d", h, m, s)
+            else String.format(java.util.Locale.US, "%d:%02d", m, s)
         }
     }
 
@@ -72,12 +73,20 @@ class VideoAdapter(
         holder.tvTitle.text = item.title
         holder.tvMeta.text = item.channel.ifBlank { "YouTube" }
 
-        val durText = formatDuration(item.durationSec)
-        if (durText.isNotEmpty()) {
-            holder.tvDuration.text = durText
+        if (item.isLive) {
+            holder.tvDuration.text = "LIVE"
+            holder.tvDuration.setBackgroundColor(Color.parseColor("#E53935"))
+            holder.tvDuration.setTextColor(Color.WHITE)
             holder.tvDuration.visibility = View.VISIBLE
         } else {
-            holder.tvDuration.visibility = View.GONE
+            holder.tvDuration.setBackgroundResource(R.drawable.bg_badge_duration)
+            val durText = formatDuration(item.durationSec)
+            if (durText.isNotEmpty()) {
+                holder.tvDuration.text = durText
+                holder.tvDuration.visibility = View.VISIBLE
+            } else {
+                holder.tvDuration.visibility = View.GONE
+            }
         }
 
         val thumbUrl = item.thumbnailUrl
@@ -107,5 +116,6 @@ class VideoAdapter(
         }
 
         holder.itemView.setOnClickListener { onClick(item) }
+        holder.itemView.animeTap(1.02f, 0.95f)
     }
 }

@@ -1,6 +1,10 @@
 package com.tgy.player
 
+import android.Manifest
 import android.app.DownloadManager
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.ActivityCompat
 import android.app.PictureInPictureParams
 import android.content.ComponentName
 import android.content.Context
@@ -13,7 +17,11 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Parcelable
 import android.text.Editable
+import android.text.InputFilter
+import android.text.InputType
 import android.text.TextWatcher
+import android.view.Gravity
+import android.widget.EditText
 import android.util.Rational
 import android.view.View
 import android.view.ViewGroup
@@ -85,6 +93,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var library: LocalLibrary
     private lateinit var recoEngine: RecommendationEngine
+    private lateinit var accountSync: AccountSyncManager
+    private var cloudSyncJob: Job? = null
 
     private lateinit var homeAdapter: VideoAdapter
     private lateinit var relatedAdapter: VideoAdapter
@@ -100,6 +110,8 @@ class MainActivity : AppCompatActivity() {
     private var currentStream: ExtractedStream? = null
     private var activeVideoUrl: String? = null
     private var activeVideoTitle: String = ""
+    private val playedStack = ArrayDeque<Pair<String, String>>()
+    private var isGoingToPrevious = false
     private var activeVideoStartedAtMs: Long = 0L
     private var activeVideoEnded: Boolean = false
 
@@ -107,6 +119,9 @@ class MainActivity : AppCompatActivity() {
     private var currentTab = TAB_HOME
     private var currentScreen: ScreenState = ScreenState.HomeTrending()
     private val backStack = ArrayDeque<ScreenState>()
+    private val homeBackStack = ArrayDeque<ScreenState>()
+    private var liveFilterMode = 0 // 0=All, 1=Hide Live, 2=Only Live
+    private var autoAudioOnLive = false
 
     private var isHomeSearchMode = false
     private var lastSearchQuery = ""
@@ -127,6 +142,7 @@ class MainActivity : AppCompatActivity() {
 
     private var repeatMode = Player.REPEAT_MODE_OFF
     private var isAudioOnly = false
+    private var audioOnlyFromLive = false
     private var selectedSubtitle: SubtitleOption? = null
     private var repeatPointAMs: Long? = null
     private var repeatPointBMs: Long? = null
@@ -186,7 +202,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         controller?.pause()
                         Toast.makeText(this@MainActivity, "Đã dừng phát khi hết video", Toast.LENGTH_SHORT).show()
-                    } else if (repeatMode != Player.REPEAT_MODE_ONE) {
+                    } else if (repeatMode != Player.REPEAT_MODE_ONE && currentStream?.isLive != true) {
                         playNextRelatedVideo()
                     }
                 }
@@ -196,15 +212,34 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PlaybackService.onSkipNext = { playNextRelatedVideo() }
+        PlaybackService.onSkipPrevious = { playPreviousVideo() }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        listOf<View>(
+            binding.btnLike,
+            binding.btnSave,
+            binding.btnDownload,
+            binding.btnRefreshHome,
+            binding.btnBackHome,
+            binding.chipSpeed075,
+            binding.chipSpeed100,
+            binding.chipSpeed125,
+            binding.chipSpeed150,
+            binding.chipSpeed200
+        ).forEach { it.animeTap() }
 
         library = LocalLibrary(this)
         recoEngine = RecommendationEngine(this)
+        accountSync = AccountSyncManager(this)
+        val livePrefs = getSharedPreferences("tgy_live_prefs", Context.MODE_PRIVATE)
+        liveFilterMode = livePrefs.getInt("live_filter_mode", 0)
+        autoAudioOnLive = livePrefs.getBoolean("auto_audio_on_live", false)
+        requestNotificationPermissionIfNeeded()
 
         setupWindowInsets()
         setupLists()
@@ -216,8 +251,17 @@ class MainActivity : AppCompatActivity() {
         applyNormalPlayerHeight()
         updateBackButtonsVisibility()
 
+        updateAccountButtonUi()
+        if (accountSync.isLinked()) scheduleCloudSync(delayMs = 800L, silent = true)
         loadTrending(isRefresh = false)
         handleIncomingShare(intent)
+
+        if (savedInstanceState == null && !hasShownLaunchSplash) {
+            hasShownLaunchSplash = true
+            binding.launchSplashView.startAnimation {}
+        } else {
+            binding.launchSplashView.visibility = View.GONE
+        }
     }
 
     override fun onStart() {
@@ -231,7 +275,7 @@ class MainActivity : AppCompatActivity() {
             controller = connected
             connected.addListener(playerListener)
             binding.playerView.player = connected
-            connected.repeatMode = repeatMode
+            connected.repeatMode = if (repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             applyTrackPreferences(connected)
             applySpeedAndPitch()
             startAbLoopMonitor()
@@ -334,7 +378,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         })
-        binding.btnBackHome.setOnClickListener { handleBackAction() }
+        binding.btnBackHome.setOnClickListener { handleHomeBackAction() }
         binding.btnBackPlayer.setOnClickListener { navigateToHomeKeepingPlayback() }
         binding.btnBackLibrary.setOnClickListener { handleBackAction() }
     }
@@ -350,6 +394,54 @@ class MainActivity : AppCompatActivity() {
         val scroll = if (isHomeSearchMode) homeSearchScrollState else homeTrendingScrollState
         restoreScrollState(binding.rvHome, scroll)
         updateBackButtonsVisibility()
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+            }
+        }
+    }
+
+    private fun applyLiveFilter(items: List<VideoCard>): List<VideoCard> {
+        return when (liveFilterMode) {
+            1 -> items.filter { !it.isLive }
+            2 -> items.filter { it.isLive }
+            else -> items
+        }
+    }
+
+    private fun saveLivePrefs() {
+        getSharedPreferences("tgy_live_prefs", Context.MODE_PRIVATE).edit()
+            .putInt("live_filter_mode", liveFilterMode)
+            .putBoolean("auto_audio_on_live", autoAudioOnLive)
+            .apply()
+    }
+
+    private fun handleHomeBackAction(): Boolean {
+        if (binding.etSearch.isPopupShowing) {
+            binding.etSearch.dismissDropDown()
+            return true
+        }
+        if (homeBackStack.isNotEmpty()) {
+            val prev = homeBackStack.removeLast()
+            restoreScreenState(prev)
+            return true
+        }
+        if (isHomeSearchMode) {
+            restoreScreenState(
+                ScreenState.HomeTrending(
+                    items = cachedTrendingItems,
+                    statusText = cachedTrendingStatus,
+                    scrollState = homeTrendingScrollState
+                )
+            )
+            return true
+        }
+        return false
     }
 
     private fun handleBackAction(): Boolean {
@@ -487,8 +579,13 @@ class MainActivity : AppCompatActivity() {
             }
             is ScreenState.Player -> {
                 switchTab(TAB_PLAYER)
-                if (state.videoUrl.isNotBlank()) {
-                    loadAndPlay(state.videoUrl, pushHistory = false)
+                val sameActive = state.videoUrl.isNotBlank() &&
+                    !activeVideoUrl.isNullOrBlank() &&
+                    YouTubeUrlUtils.dedupKey(state.videoUrl) == YouTubeUrlUtils.dedupKey(activeVideoUrl.orEmpty())
+                if (sameActive) {
+                    currentScreen = state
+                } else if (state.videoUrl.isNotBlank()) {
+                    loadAndPlay(state.videoUrl, pushHistory = false, titleHint = state.titleSnapshot)
                 } else {
                     currentScreen = state
                 }
@@ -511,7 +608,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateBackButtonsVisibility() {
-        val showHomeBack = isHomeSearchMode || backStack.isNotEmpty()
+        val showHomeBack = isHomeSearchMode || homeBackStack.isNotEmpty()
         binding.btnBackHome.visibility = if (showHomeBack) View.VISIBLE else View.GONE
     }
 
@@ -582,11 +679,13 @@ class MainActivity : AppCompatActivity() {
             recoEngine.nextDiscoveryQuery(homeMorePageIndex, fallbackQueries)
         }
         homeMorePageIndex++
+        val startSearchMode = isHomeSearchMode
+        val startQuery = lastSearchQuery
         lifecycleScope.launch {
             YouTubeExtractor.search(query).onSuccess { list ->
                 val filtered = library.filterFeed(list, hideRecent24h = false)
-                val fresh = recoEngine.rankCandidates(filtered.items.filter { existingKeys.add(YouTubeUrlUtils.dedupKey(it.url)) }, homeMorePageIndex)
-                if (fresh.isNotEmpty()) {
+                val fresh = applyLiveFilter(recoEngine.rankCandidates(filtered.items.filter { existingKeys.add(YouTubeUrlUtils.dedupKey(it.url)) }, homeMorePageIndex))
+                if (startSearchMode == isHomeSearchMode && startQuery == lastSearchQuery && fresh.isNotEmpty()) {
                     homeAdapter.appendItems(fresh)
                     if (isHomeSearchMode) {
                         cachedSearchItems = homeAdapter.currentItems()
@@ -612,18 +711,35 @@ class MainActivity : AppCompatActivity() {
             else -> fallbackQueries[relatedMorePageIndex % fallbackQueries.size]
         }
         relatedMorePageIndex++
+        val startVideoUrl = activeVideoUrl
 
         lifecycleScope.launch {
             YouTubeExtractor.search(query).onSuccess { list ->
                 val filtered = library.filterFeed(list, excludeKey = excludeKey, hideRecent24h = false)
                 val fresh = filtered.items.filter { existingKeys.add(YouTubeUrlUtils.dedupKey(it.url)) }
-                if (fresh.isNotEmpty()) {
+                if (startVideoUrl == activeVideoUrl && fresh.isNotEmpty()) {
                     currentRelatedItems.addAll(fresh)
                     relatedAdapter.appendItems(fresh)
                 }
             }
             isLoadingMoreRelated = false
         }
+    }
+
+    private fun playPreviousVideo() {
+        val previous = playedStack.removeLastOrNull()
+        if (previous == null) {
+            controller?.seekTo(0L)
+            return
+        }
+        isGoingToPrevious = true
+        loadAndPlay(previous.first, pushHistory = false, titleHint = previous.second)
+    }
+
+    override fun onDestroy() {
+        PlaybackService.onSkipNext = null
+        PlaybackService.onSkipPrevious = null
+        super.onDestroy()
     }
 
     private fun playNextRelatedVideo() {
@@ -637,8 +753,13 @@ class MainActivity : AppCompatActivity() {
         } else {
             val q = fallbackQueries[relatedMorePageIndex % fallbackQueries.size]
             relatedMorePageIndex++
+            val startVideoUrl = activeVideoUrl
             lifecycleScope.launch {
-                YouTubeExtractor.search(q).onSuccess { list ->
+                YouTubeExtractor.search(q).onSuccess { results ->
+                    if (startVideoUrl != activeVideoUrl) return@onSuccess
+                    val currentKey = startVideoUrl?.let { YouTubeUrlUtils.dedupKey(it) }
+                    val list = results.distinctBy { YouTubeUrlUtils.dedupKey(it.url) }
+                        .filter { YouTubeUrlUtils.dedupKey(it.url) != currentKey }
                     val candidate = list.firstOrNull { !sessionPlayedKeys.contains(YouTubeUrlUtils.dedupKey(it.url)) }
                         ?: list.firstOrNull()
                     if (candidate != null) {
@@ -723,7 +844,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun switchTab(tab: Int) {
+    private fun switchTab(tab: Int, animate: Boolean = true) {
+        if (animate && currentTab != tab && binding.launchSplashView.visibility != View.VISIBLE) {
+            binding.tabTransitionOverlay.playTransition {
+                switchTab(tab, animate = false)
+            }
+            return
+        }
         if (currentTab == TAB_HOME && tab != TAB_HOME) {
             val scroll = binding.rvHome.layoutManager?.onSaveInstanceState()
             if (isHomeSearchMode) homeSearchScrollState = scroll else homeTrendingScrollState = scroll
@@ -840,7 +967,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun triggerQuickRefreshHome() {
-        binding.btnRefreshHome.animate().rotationBy(360f).setDuration(420L).start()
+        binding.btnRefreshHome.animate().rotationBy(360f).setDuration(500L).setInterpolator(Fps24(500L, android.view.animation.OvershootInterpolator(2f))).start()
         if (isHomeSearchMode && lastSearchQuery.isNotBlank()) {
             performSearch(lastSearchQuery, pushHistory = false, forceRefresh = true)
         } else {
@@ -880,7 +1007,21 @@ class MainActivity : AppCompatActivity() {
         if (cleanQuery.isEmpty()) return
 
         if (pushHistory) {
-            pushCurrentStateBefore(ScreenState.HomeSearch(query = cleanQuery))
+            val targetSearch = ScreenState.HomeSearch(query = cleanQuery)
+            if (currentTab == TAB_HOME) {
+                val snap = snapshotCurrentScreen()
+                if (!isSameRoute(snap, targetSearch)) {
+                    val topHome = homeBackStack.lastOrNull()
+                    if (topHome != null && isSameRoute(topHome, snap)) {
+                        homeBackStack.removeLast()
+                    }
+                    homeBackStack.addLast(snap)
+                    while (homeBackStack.size > MAX_BACK_STACK) {
+                        homeBackStack.removeFirst()
+                    }
+                }
+            }
+            pushCurrentStateBefore(targetSearch)
         }
 
         isHomeSearchMode = true
@@ -900,7 +1041,8 @@ class MainActivity : AppCompatActivity() {
         homeLoadJob = lifecycleScope.launch {
             YouTubeExtractor.search(cleanQuery).onSuccess { rawItems ->
                 // Tìm kiếm: CHỈ lọc trùng Tầng 1 (11 ký tự Video ID), KHÔNG ẩn video người dùng chủ động tìm
-                val filtered = library.filterFeed(rawItems, hideRecent24h = false)
+                val filteredBase = library.filterFeed(rawItems, hideRecent24h = false)
+                val filtered = filteredBase.copy(items = applyLiveFilter(filteredBase.items))
                 val statusText = if (filtered.removedDuplicateCount > 0) {
                     "Kết quả cho \"$cleanQuery\" (${filtered.items.size} • lọc ${filtered.removedDuplicateCount} trùng)"
                 } else {
@@ -935,7 +1077,7 @@ class MainActivity : AppCompatActivity() {
                     sessionShownKeys = if (isRefresh) sessionShownTrendingKeys else emptySet()
                 )
                 val filtered = filteredRaw.copy(
-                    items = recoEngine.rankCandidates(filteredRaw.items, if (isRefresh) 1 else 0)
+                    items = applyLiveFilter(recoEngine.rankCandidates(filteredRaw.items, if (isRefresh) 1 else 0))
                 )
                 sessionShownTrendingKeys.clear()
                 for (card in filtered.items) {
@@ -1021,10 +1163,12 @@ class MainActivity : AppCompatActivity() {
                 url = stream.sourceUrl,
                 channel = stream.channel,
                 thumbnailUrl = stream.thumbnailUrl,
-                durationSec = stream.durationSec
+                durationSec = stream.durationSec,
+                isLive = stream.isLive
             )
             val liked = library.toggle(LocalLibrary.KEY_LIKED, card)
             if (liked) recoEngine.recordPositiveSignal(card, 3.0f)
+            scheduleCloudSync()
             styleLikeButton(liked)
             Toast.makeText(this, if (liked) "Đã thêm vào Đã thích" else "Đã bỏ thích", Toast.LENGTH_SHORT).show()
         }
@@ -1036,10 +1180,12 @@ class MainActivity : AppCompatActivity() {
                 url = stream.sourceUrl,
                 channel = stream.channel,
                 thumbnailUrl = stream.thumbnailUrl,
-                durationSec = stream.durationSec
+                durationSec = stream.durationSec,
+                isLive = stream.isLive
             )
             val saved = library.toggle(LocalLibrary.KEY_SAVED, card)
             if (saved) recoEngine.recordPositiveSignal(card, 2.5f)
+            scheduleCloudSync()
             styleSaveButton(saved)
             Toast.makeText(this, if (saved) "Đã lưu vào Thư viện" else "Đã bỏ lưu", Toast.LENGTH_SHORT).show()
         }
@@ -1113,42 +1259,202 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showVideoSettingsDialog() {
-        val repeatText = when (repeatMode) {
+        val dialog = android.app.Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val root = layoutInflater.inflate(R.layout.dialog_video_settings, null)
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+            setLayout(
+                (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setGravity(android.view.Gravity.CENTER)
+        }
+
+        val groupPlayback = root.findViewById<android.widget.LinearLayout>(R.id.settingsGroupPlayback)
+        val groupUtility = root.findViewById<android.widget.LinearLayout>(R.id.settingsGroupUtility)
+        val badgesById = mutableMapOf<String, android.widget.TextView>()
+
+        var isDismissing = false
+        val dismissAnimated: ((() -> Unit)?) -> Unit = dismissAnimated@{ after ->
+            if (isDismissing) return@dismissAnimated
+            isDismissing = true
+            root.pivotX = root.width / 2f
+            root.pivotY = root.height.toFloat()
+            val travelY = resources.displayMetrics.heightPixels * 0.28f
+            root.animate()
+                .scaleX(0.32f)
+                .scaleY(0.22f)
+                .translationY(travelY)
+                .alpha(0f)
+                .setDuration(250L)
+                .setInterpolator(Fps24(250L, android.view.animation.AnticipateInterpolator(2f)))
+                .withEndAction {
+                    if (dialog.isShowing) dialog.dismiss()
+                    after?.invoke()
+                }
+                .start()
+        }
+
+        fun addRow(
+            container: android.widget.LinearLayout,
+            id: String,
+            iconRes: Int,
+            title: String,
+            badgeText: String,
+            onClick: () -> Unit
+        ) {
+            val row = layoutInflater.inflate(R.layout.item_settings_row, container, false)
+            row.findViewById<android.widget.ImageView>(R.id.ivRowIcon).setImageResource(iconRes)
+            row.findViewById<android.widget.TextView>(R.id.tvRowTitle).text = title
+            val badge = row.findViewById<android.widget.TextView>(R.id.tvRowBadge)
+            badge.text = badgeText
+            badgesById[id] = badge
+            row.setOnClickListener { onClick() }
+            container.addView(row)
+        }
+
+        fun currentSleepLabel(): String = when {
+            sleepAtEndOfVideo -> "Hết video này"
+            sleepUntilMs > 0L -> formatTimeMs((sleepUntilMs - System.currentTimeMillis()).coerceAtLeast(0L))
+            else -> "Tắt"
+        }
+
+        fun currentRepeatLabel(): String = when (repeatMode) {
             Player.REPEAT_MODE_ONE -> "1 bài"
             Player.REPEAT_MODE_ALL -> "Tất cả"
             else -> "Tắt"
         }
-        val subText = selectedSubtitle?.label ?: "Tắt"
-        val audioText = if (isAudioOnly) "Đang bật" else "Tắt"
-        val sleepText = when {
-            sleepAtEndOfVideo -> "Hết video này"
-            sleepUntilMs > 0L -> formatTimeMs(sleepUntilMs - System.currentTimeMillis())
-            else -> "Tắt"
-        }
-        val qualText = selectedQualityLabel ?: currentStream?.infoText ?: "Tự động"
 
-        val aiModeText = recoEngine.getExploreModeLabel()
-        val items = arrayOf(
-            "Độ phân giải: $qualText",
-            "Chế độ lặp: $repeatText",
-            "Phụ đề (CC): $subText",
-            "Chỉ nhạc (tắt hình): $audioText",
-            "Hẹn giờ tắt: $sleepText",
-            "Gợi ý AI & Prompt gu ($aiModeText)"
+        addRow(
+            groupPlayback, "quality", R.drawable.ic_settings, "Độ phân giải",
+            selectedQualityLabel ?: currentStream?.infoText ?: "Tự động"
+        ) { dismissAnimated { showQualityDialog() } }
+
+        addRow(
+            groupPlayback, "repeat", R.drawable.ic_repeat, "Chế độ lặp",
+            currentRepeatLabel()
+        ) {
+            cycleRepeatMode()
+            val label = currentRepeatLabel()
+            badgesById["repeat"]?.text = label
+            Toast.makeText(this, "Lặp: $label", Toast.LENGTH_SHORT).show()
+        }
+
+        addRow(
+            groupPlayback, "subtitle", R.drawable.ic_cc, "Phụ đề (CC)",
+            selectedSubtitle?.label ?: "Tắt"
+        ) { dismissAnimated { showSubtitlesDialog() } }
+
+        addRow(
+            groupPlayback, "audio_only", R.drawable.ic_audio_only, "Chỉ nhạc (tắt hình)",
+            if (isAudioOnly) "BẬT" else "Tắt"
+        ) {
+            toggleAudioOnly()
+            badgesById["audio_only"]?.text = if (isAudioOnly) "BẬT" else "Tắt"
+        }
+
+        addRow(
+            groupUtility, "sleep", R.drawable.ic_timer, "Hẹn giờ tắt",
+            currentSleepLabel()
+        ) { dismissAnimated { showSleepTimerDialog() } }
+
+        addRow(
+            groupUtility, "ai_reco", R.drawable.ic_sparkle, "Gợi ý AI & Prompt gu",
+            recoEngine.getExploreModeLabel()
+        ) { dismissAnimated { showAiRecommendationDialog() } }
+
+        addRow(
+            groupUtility, "live", R.drawable.ic_play_circle, "Thiết lập video Live",
+            when (liveFilterMode) { 1 -> "Ẩn Live"; 2 -> "Chỉ Live"; else -> "Tất cả" }
+        ) { dismissAnimated { showLiveSettingsDialog() } }
+
+        if (currentStream?.isLive == true) {
+            addRow(
+                groupPlayback, "go_live", R.drawable.ic_refresh, "Về trực tiếp",
+                "LIVE"
+            ) { dismissAnimated { controller?.seekToDefaultPosition() } }
+        }
+
+        root.findViewById<View>(R.id.btnCloseSettings).setOnClickListener { dismissAnimated(null) }
+        root.findViewById<View>(R.id.btnDismissSettingsFooter).setOnClickListener { dismissAnimated(null) }
+
+        dialog.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP) {
+                dismissAnimated(null)
+                true
+            } else false
+        }
+
+        val tickerHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val tickerRunnable = object : Runnable {
+            override fun run() {
+                if (!dialog.isShowing) return
+                badgesById["sleep"]?.text = currentSleepLabel()
+                tickerHandler.postDelayed(this, 1000L)
+            }
+        }
+        dialog.setOnDismissListener { tickerHandler.removeCallbacks(tickerRunnable) }
+
+        dialog.show()
+        root.post {
+            root.pivotX = root.width / 2f
+            root.pivotY = root.height.toFloat()
+            val travelY = resources.displayMetrics.heightPixels * 0.28f
+            root.scaleX = 0.32f
+            root.scaleY = 0.22f
+            root.translationY = travelY
+            root.alpha = 0f
+            root.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .translationY(0f)
+                .alpha(1f)
+                .setDuration(375L)
+                .setInterpolator(Fps24(375L, android.view.animation.OvershootInterpolator(2.2f)))
+                .start()
+            tickerHandler.postDelayed(tickerRunnable, 1000L)
+        }
+    }
+
+    private fun showLiveSettingsDialog() {
+        val filterLabel = when (liveFilterMode) {
+            1 -> "Ẩn Live"
+            2 -> "Chỉ Live"
+            else -> "Tất cả"
+        }
+        val autoAudioLabel = if (autoAudioOnLive) "Bật" else "Tắt"
+        val options = arrayOf(
+            "Bộ lọc video Live: $filterLabel",
+            "Tự bật Chỉ nhạc khi xem Live: $autoAudioLabel"
         )
         AlertDialog.Builder(this)
-            .setTitle("Cài đặt video")
-            .setItems(items) { _, which ->
+            .setTitle("Thiết lập video Live")
+            .setItems(options) { _, which ->
                 when (which) {
-                    0 -> showQualityDialog()
-                    1 -> {
-                        cycleRepeatMode()
-                        Toast.makeText(this, "Lặp: ${when (repeatMode) { Player.REPEAT_MODE_ONE -> "1 bài"; Player.REPEAT_MODE_ALL -> "Tất cả"; else -> "Tắt" }}", Toast.LENGTH_SHORT).show()
+                    0 -> {
+                        val choices = arrayOf("Hiện tất cả (Live + thường)", "Ẩn video Live", "Chỉ hiện video Live")
+                        AlertDialog.Builder(this)
+                            .setTitle("Bộ lọc video Live")
+                            .setSingleChoiceItems(choices, liveFilterMode) { d, idx ->
+                                d.dismiss()
+                                liveFilterMode = idx
+                                saveLivePrefs()
+                                Toast.makeText(this, "Đã chọn: ${choices[idx]} (áp dụng khi tải/tìm mới)", Toast.LENGTH_SHORT).show()
+                            }
+                            .setNegativeButton("Hủy", null)
+                            .show()
                     }
-                    2 -> showSubtitlesDialog()
-                    3 -> toggleAudioOnly()
-                    4 -> showSleepTimerDialog()
-                    5 -> showAiRecommendationDialog()
+                    1 -> {
+                        autoAudioOnLive = !autoAudioOnLive
+                        saveLivePrefs()
+                        Toast.makeText(
+                            this,
+                            if (autoAudioOnLive) "Sẽ tự bật Chỉ nhạc khi mở Live" else "Đã tắt tự bật Chỉ nhạc cho Live",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
             }
             .setNegativeButton("Đóng", null)
@@ -1177,6 +1483,7 @@ class MainActivity : AppCompatActivity() {
                             .setMessage("Toàn bộ điểm sở thích, từ khóa bắc cầu và prompt gu cá nhân sẽ được đặt lại từ đầu.")
                             .setPositiveButton("Xóa") { _, _ ->
                                 recoEngine.resetMemory()
+                                scheduleCloudSync()
                                 Toast.makeText(this, "Đã reset trí nhớ gợi ý AI", Toast.LENGTH_SHORT).show()
                             }
                             .setNegativeButton("Hủy", null)
@@ -1202,6 +1509,7 @@ class MainActivity : AppCompatActivity() {
             .setView(input)
             .setPositiveButton("Lưu") { _, _ ->
                 recoEngine.setPrompt(input.text?.toString().orEmpty())
+                scheduleCloudSync()
                 val (pos, neg) = recoEngine.parsePrompt()
                 Toast.makeText(
                     this,
@@ -1224,6 +1532,7 @@ class MainActivity : AppCompatActivity() {
             .setSingleChoiceItems(labels, recoEngine.getExploreMode()) { dialog, which ->
                 dialog.dismiss()
                 recoEngine.setExploreMode(which)
+                scheduleCloudSync()
                 Toast.makeText(this, "Đã chuyển sang: ${recoEngine.getExploreModeLabel(which)}", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Hủy", null)
@@ -1271,12 +1580,13 @@ class MainActivity : AppCompatActivity() {
             Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ALL
             else -> Player.REPEAT_MODE_OFF
         }
-        controller?.repeatMode = repeatMode
+        controller?.repeatMode = if (repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         updateSettingsHint()
     }
 
     private fun toggleAudioOnly() {
         isAudioOnly = !isAudioOnly
+        audioOnlyFromLive = false
         controller?.let { applyTrackPreferences(it) }
         applyAudioOnlyVisual()
         updateSettingsHint()
@@ -1372,6 +1682,11 @@ class MainActivity : AppCompatActivity() {
                 MediaMetadata.Builder()
                     .setTitle(stream.title)
                     .setArtist(stream.channel)
+                    .apply {
+                        if (stream.thumbnailUrl.isNotBlank()) {
+                            setArtworkUri(Uri.parse(stream.thumbnailUrl))
+                        }
+                    }
                     .build()
             )
         if (stream.isHls) {
@@ -1441,8 +1756,8 @@ class MainActivity : AppCompatActivity() {
         val h = totalSec / 3600L
         val m = (totalSec % 3600L) / 60L
         val s = totalSec % 60L
-        return if (h > 0L) String.format("%d:%02d:%02d", h, m, s)
-        else String.format("%d:%02d", m, s)
+        return if (h > 0L) String.format(java.util.Locale.US, "%d:%02d:%02d", h, m, s)
+        else String.format(java.util.Locale.US, "%d:%02d", m, s)
     }
 
     private fun updateAbRepeatUi() {
@@ -1606,7 +1921,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun downloadCurrentStream(stream: ExtractedStream) {
-        if (stream.isHls) {
+        if (stream.isHls || stream.isLive) {
             Toast.makeText(this, "Video HLS/Live chưa hỗ trợ tải trực tiếp", Toast.LENGTH_SHORT).show()
             return
         }
@@ -1625,7 +1940,8 @@ class MainActivity : AppCompatActivity() {
                     url = stream.sourceUrl,
                     channel = stream.channel,
                     thumbnailUrl = stream.thumbnailUrl,
-                    durationSec = stream.durationSec
+                    durationSec = stream.durationSec,
+                    isLive = stream.isLive
                 )
             )
             Toast.makeText(this, "Bắt đầu tải xuống thư mục Download", Toast.LENGTH_SHORT).show()
@@ -1635,6 +1951,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupLibraryControls() {
+        binding.btnAccountLink.setOnClickListener { showAccountLinkDialog() }
+        binding.btnAccountLink.animeTap()
         binding.btnLibHistory.setOnClickListener { refreshLibrary(LocalLibrary.KEY_HISTORY, pushHistory = false) }
         binding.btnLibLiked.setOnClickListener { refreshLibrary(LocalLibrary.KEY_LIKED, pushHistory = false) }
         binding.btnLibSaved.setOnClickListener { refreshLibrary(LocalLibrary.KEY_SAVED, pushHistory = false) }
@@ -1647,6 +1965,7 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("Xóa hết") { _, _ ->
                     library.clearKey(LocalLibrary.KEY_HISTORY)
                     refreshLibrary(LocalLibrary.KEY_HISTORY, pushHistory = false)
+                    scheduleCloudSync()
                 }
                 .setNegativeButton("Hủy", null)
                 .show()
@@ -1680,8 +1999,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateSpeedUi() {
-        val pitchText = if (syncPitch) String.format("%.2fx", currentSpeed) else "1.00x"
-        binding.tvSpeedBadge.text = String.format("%.2fx • Pitch %s", currentSpeed, pitchText)
+        val pitchText = if (syncPitch) String.format(java.util.Locale.US, "%.2fx", currentSpeed) else "1.00x"
+        binding.tvSpeedBadge.text = String.format(java.util.Locale.US, "%.2fx • Pitch %s", currentSpeed, pitchText)
 
         styleChip(binding.chipSpeed075, abs(currentSpeed - 0.75f) < 0.03f)
         styleChip(binding.chipSpeed100, abs(currentSpeed - 1.00f) < 0.03f)
@@ -1722,6 +2041,15 @@ class MainActivity : AppCompatActivity() {
             pushCurrentStateBefore(ScreenState.Player(normalizedUrl, titleHint))
         }
         recordEarlySkipIfApplicable(normalizedUrl)
+
+        val leavingUrl = activeVideoUrl
+        if (!isGoingToPrevious && !leavingUrl.isNullOrBlank() &&
+            YouTubeUrlUtils.dedupKey(leavingUrl) != YouTubeUrlUtils.dedupKey(normalizedUrl)
+        ) {
+            playedStack.addLast(leavingUrl to activeVideoTitle)
+            if (playedStack.size > 50) playedStack.removeFirst()
+        }
+        isGoingToPrevious = false
 
         extractJob?.cancel()
         transitionHideJob?.cancel()
@@ -1765,9 +2093,11 @@ class MainActivity : AppCompatActivity() {
                     url = stream.sourceUrl,
                     channel = stream.channel,
                     thumbnailUrl = stream.thumbnailUrl,
-                    durationSec = stream.durationSec
+                    durationSec = stream.durationSec,
+                    isLive = stream.isLive
                 )
                 library.addToHistory(card)
+                scheduleCloudSync(delayMs = 3500L)
                 updateActionButtons(stream.sourceUrl)
 
                 val currentKey = stream.videoId ?: YouTubeUrlUtils.dedupKey(stream.sourceUrl)
@@ -1789,7 +2119,16 @@ class MainActivity : AppCompatActivity() {
                 binding.tvStatus.text = stream.title
                 binding.tvPlayerTopTitle.text = stream.title
                 binding.tvPlayerChannel.text = stream.channel
-                binding.tvQualityBadge.text = stream.infoText
+                binding.tvQualityBadge.text = if (stream.isLive && !stream.infoText.startsWith("LIVE")) "LIVE • ${stream.infoText}" else stream.infoText
+                if (!stream.isLive && audioOnlyFromLive) {
+                    isAudioOnly = false
+                    audioOnlyFromLive = false
+                }
+                if (stream.isLive && autoAudioOnLive && !isAudioOnly) {
+                    audioOnlyFromLive = true
+                    isAudioOnly = true
+                    Toast.makeText(this@MainActivity, "Live: đã tự chuyển sang Chỉ nhạc", Toast.LENGTH_SHORT).show()
+                }
                 binding.playerMetaRow.visibility = View.VISIBLE
                 renderChapters(stream.chapters)
                 applyAudioOnlyVisual()
@@ -1807,7 +2146,7 @@ class MainActivity : AppCompatActivity() {
                 val activeController = controller
                 if (activeController != null) {
                     activeController.setMediaItem(mediaItem)
-                    activeController.repeatMode = repeatMode
+                    activeController.repeatMode = if (repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                     applyTrackPreferences(activeController)
                     activeController.prepare()
                     activeController.play()
@@ -1877,10 +2216,100 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private var hasShownLaunchSplash = false
         private const val TAB_HOME = 0
         private const val TAB_PLAYER = 1
         private const val TAB_LIBRARY = 2
         private const val MAX_BACK_STACK = 25
         private const val DEFAULT_TRENDING_STATUS = "Đề xuất hôm nay"
+    }
+
+    private fun updateAccountButtonUi() {
+        val acc = accountSync.getAccount()
+        if (acc == null) {
+            binding.btnAccountLink.text = "Liên kết"
+            binding.btnAccountLink.setBackgroundResource(R.drawable.bg_btn_glass)
+        } else {
+            val shortName = acc.name.trim().take(12)
+            binding.btnAccountLink.text = "✓ $shortName"
+            binding.btnAccountLink.setBackgroundResource(R.drawable.bg_btn_glass_active)
+        }
+    }
+
+    private fun scheduleCloudSync(delayMs: Long = 2500L, silent: Boolean = true) {
+        if (!accountSync.isLinked()) return
+        cloudSyncJob?.cancel()
+        cloudSyncJob = lifecycleScope.launch {
+            delay(delayMs)
+            val result = accountSync.syncNow(library, recoEngine)
+            if (result is SyncResult.Ok) {
+                updateAccountButtonUi()
+                if (currentScreen is ScreenState.Library) {
+                    refreshLibrary(currentLibKey, pushHistory = false)
+                }
+                if (!silent) {
+                    Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_SHORT).show()
+                }
+            } else if (result is SyncResult.Error && !silent) {
+                Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun showAccountLinkDialog() {
+        val acc = accountSync.getAccount()
+        if (acc != null) {
+            val lastSyncText = if (acc.lastSyncAt > 0L) {
+                android.text.format.DateFormat.format("dd/MM HH:mm", acc.lastSyncAt).toString()
+            } else {
+                "Chưa đồng bộ"
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Đã liên kết tài khoản")
+                .setMessage("Tài khoản: ${acc.name}\nMã: ${acc.uid}\nĐồng bộ gần nhất: $lastSyncText")
+                .setPositiveButton("Đồng bộ ngay") { _, _ ->
+                    Toast.makeText(this, "Đang đồng bộ...", Toast.LENGTH_SHORT).show()
+                    scheduleCloudSync(delayMs = 0L, silent = false)
+                }
+                .setNeutralButton("Hủy liên kết") { _, _ ->
+                    accountSync.unlink()
+                    updateAccountButtonUi()
+                    Toast.makeText(this, "Đã hủy liên kết (dữ liệu trên máy vẫn được giữ nguyên)", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Đóng", null)
+                .show()
+            return
+        }
+
+        val input = EditText(this).apply {
+            hint = "Nhập mã 6 số từ simple STUDIES"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(InputFilter.LengthFilter(6))
+            gravity = Gravity.CENTER
+            textSize = 22f
+            setPadding(32, 28, 32, 28)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Liên kết tài khoản ôn thi")
+            .setMessage("Mở web simple STUDIES → Trang cá nhân → Liên kết app TGY để lấy mã 6 số.")
+            .setView(input)
+            .setPositiveButton("Liên kết") { _, _ ->
+                val code = input.text?.toString().orEmpty().trim()
+                lifecycleScope.launch {
+                    Toast.makeText(this@MainActivity, "Đang kiểm tra mã...", Toast.LENGTH_SHORT).show()
+                    when (val res = accountSync.claimCode(code)) {
+                        is SyncResult.Ok -> {
+                            updateAccountButtonUi()
+                            Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_SHORT).show()
+                            scheduleCloudSync(delayMs = 0L, silent = false)
+                        }
+                        is SyncResult.Error -> {
+                            Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
     }
 }

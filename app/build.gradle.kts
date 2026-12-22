@@ -8,11 +8,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.tgy.player"
+        applicationId = "com.luna.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "2.5.1"
+        versionCode = 16
+        versionName = "2.8.1"
     }
 
     buildTypes {
@@ -57,6 +57,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
+    implementation("com.google.guava:guava:33.3.1-android")
 
     // NewPipeExtractor
     implementation("com.github.teamnewpipe:newpipeextractor:v0.27.1")

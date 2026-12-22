@@ -50,7 +50,8 @@ class LocalLibrary(context: Context) {
                     channel = obj.optString("channel", ""),
                     thumbnailUrl = obj.optString("thumbnailUrl", ""),
                     durationSec = obj.optLong("durationSec", -1L),
-                    lastWatchedAt = obj.optLong("lastWatchedAt", 0L)
+                    lastWatchedAt = obj.optLong("lastWatchedAt", 0L),
+                    isLive = obj.optBoolean("isLive", false)
                 )
             )
         }
@@ -71,6 +72,7 @@ class LocalLibrary(context: Context) {
                 .put("thumbnailUrl", item.thumbnailUrl)
                 .put("durationSec", item.durationSec)
                 .put("lastWatchedAt", item.lastWatchedAt)
+                .put("isLive", item.isLive)
             arr.put(obj)
         }
         prefs.edit().putString(key, arr.toString()).apply()
@@ -247,5 +249,57 @@ class LocalLibrary(context: Context) {
             hiddenCount = hiddenCount,
             removedDuplicateCount = removedDup
         )
+    }
+
+    /** Xuất toàn bộ thư viện & lịch sử ra JSON để đồng bộ cloud. */
+    fun exportJson(): JSONObject {
+        return JSONObject()
+            .put(KEY_HISTORY, JSONArray(prefs.getString(KEY_HISTORY, "[]") ?: "[]"))
+            .put(KEY_LIKED, JSONArray(prefs.getString(KEY_LIKED, "[]") ?: "[]"))
+            .put(KEY_SAVED, JSONArray(prefs.getString(KEY_SAVED, "[]") ?: "[]"))
+    }
+
+    /** Gộp dữ liệu từ cloud vào máy (không làm mất lịch sử cục bộ). */
+    fun mergeFromJson(remote: JSONObject): Int {
+        var addedTotal = 0
+        val keys = listOf(KEY_HISTORY, KEY_LIKED, KEY_SAVED)
+        for (key in keys) {
+            val remoteArr = remote.optJSONArray(key) ?: continue
+            val localList = getList(key)
+            val byKey = LinkedHashMap<String, VideoCard>()
+            for (item in localList) {
+                byKey[YouTubeUrlUtils.dedupKey(item.url)] = item
+            }
+            for (i in 0 until remoteArr.length()) {
+                val obj = remoteArr.optJSONObject(i) ?: continue
+                val rawUrl = obj.optString("url", "")
+                if (rawUrl.isBlank()) continue
+                val normUrl = YouTubeUrlUtils.normalizeUrl(rawUrl)
+                val dedup = YouTubeUrlUtils.dedupKey(normUrl)
+                val remoteCard = VideoCard(
+                    title = obj.optString("title", "Video"),
+                    url = normUrl,
+                    channel = obj.optString("channel", ""),
+                    thumbnailUrl = obj.optString("thumbnailUrl", ""),
+                    durationSec = obj.optLong("durationSec", -1L),
+                    lastWatchedAt = obj.optLong("lastWatchedAt", 0L),
+                    isLive = obj.optBoolean("isLive", false)
+                )
+                val existing = byKey[dedup]
+                if (existing == null) {
+                    byKey[dedup] = remoteCard
+                    addedTotal++
+                } else if (key == KEY_HISTORY && remoteCard.lastWatchedAt > existing.lastWatchedAt) {
+                    byKey[dedup] = remoteCard
+                }
+            }
+            val merged = if (key == KEY_HISTORY) {
+                byKey.values.sortedByDescending { it.lastWatchedAt }
+            } else {
+                byKey.values.toList()
+            }
+            saveList(key, merged)
+        }
+        return addedTotal
     }
 }

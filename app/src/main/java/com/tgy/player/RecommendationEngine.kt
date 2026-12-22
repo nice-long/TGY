@@ -266,4 +266,56 @@ class RecommendationEngine(context: Context) {
         }
         prefs.edit().putString(prefKey, obj.toString()).apply()
     }
+
+    /** Xuất gu cá nhân & trọng số đề xuất ra JSON để đồng bộ cloud. */
+    fun exportJson(): JSONObject {
+        return JSONObject()
+            .put(KEY_PROMPT, getPrompt())
+            .put(KEY_MODE, getExploreMode())
+            .put(KEY_TERMS, JSONObject(prefs.getString(KEY_TERMS, "{}") ?: "{}"))
+            .put(KEY_CHANNELS, JSONObject(prefs.getString(KEY_CHANNELS, "{}") ?: "{}"))
+            .put(KEY_BRIDGES, JSONObject(prefs.getString(KEY_BRIDGES, "{}") ?: "{}"))
+    }
+
+    /** Gộp dữ liệu đề xuất từ cloud vào máy. */
+    fun mergeFromJson(remote: JSONObject): Boolean {
+        var changed = false
+        val remotePrompt = remote.optString(KEY_PROMPT, "").trim()
+        if (getPrompt().isBlank() && remotePrompt.isNotBlank()) {
+            setPrompt(remotePrompt)
+            changed = true
+        }
+        if (remote.has(KEY_MODE)) {
+            val remoteMode = remote.optInt(KEY_MODE, MODE_BALANCED).coerceIn(MODE_FOCUSED, MODE_EXPLORE)
+            if (getExploreMode() == MODE_BALANCED && remoteMode != MODE_BALANCED) {
+                setExploreMode(remoteMode)
+                changed = true
+            }
+        }
+        val mapSpecs = listOf(
+            Triple(KEY_TERMS, MAX_TERMS, remote.optJSONObject(KEY_TERMS)),
+            Triple(KEY_CHANNELS, MAX_CHANNELS, remote.optJSONObject(KEY_CHANNELS)),
+            Triple(KEY_BRIDGES, MAX_BRIDGES, remote.optJSONObject(KEY_BRIDGES))
+        )
+        for ((prefKey, maxEntries, remoteObj) in mapSpecs) {
+            if (remoteObj == null) continue
+            val localMap = loadMap(prefKey)
+            val it = remoteObj.keys()
+            var mapChanged = false
+            while (it.hasNext()) {
+                val k = it.next()
+                val rv = remoteObj.optDouble(k, 0.0).toFloat()
+                val lv = localMap[k]
+                if (lv == null || abs(rv) > abs(lv)) {
+                    localMap[k] = rv
+                    mapChanged = true
+                }
+            }
+            if (mapChanged) {
+                saveMap(prefKey, localMap, maxEntries)
+                changed = true
+            }
+        }
+        return changed
+    }
 }

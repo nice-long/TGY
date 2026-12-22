@@ -9,7 +9,7 @@
     app:cardBackgroundColor="@color/bg_surface"
     app:cardCornerRadius="14dp"
     app:cardElevation="0dp"
-    app:strokeColor="@color/stroke_subtle"
+    app:strokeColor="#8B3DFF"
     app:strokeWidth="1dp"
     app:rippleColor="@color/neon_ripple">
 
@@ -23,7 +23,7 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="126dp"
             android:layout_height="72dp"
-            app:cardCornerRadius="10dp"
+            app:cardCornerRadius="14dp"
             app:cardElevation="0dp"
             app:strokeWidth="0dp"
             app:cardBackgroundColor="@color/bg_surface_elevated">

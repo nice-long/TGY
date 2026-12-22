@@ -52,3 +52,9 @@ Cập nhật nền móng điều hướng, chống trùng lặp và sửa lỗi 
     - **Xóa trí nhớ gợi ý** để reset lại gu từ đầu.
 
 - **Bản vá `v2.5.1`:** Sửa lỗi cú pháp Kotlin khi build (`MainActivity.kt` dòng `setMessage` thiếu escape dấu ngoặc kép và `RecommendationEngine.kt` thiếu escape regex `\\p{L}`, `\\p{N}`, `\\s`).
+
+- **Nâng cấp `v2.6.0` (Origin Player + Fix nút `<` + Live):**
+  - Đổi `applicationId` sang `com.luna.music` (giữ `namespace = "com.tgy.player"`) để Origin Player trên Vivo OriginOS nhận diện TGY qua mục `Qi Shui Yin Yue`.
+  - Sửa nút `<` trên Trang chủ (`btnBackHome`) chỉ lùi trong lịch sử Trang chủ/Tìm kiếm (`homeBackStack`), không nhảy ngược về Player; `restoreScreenState` không tải lại (`loadAndPlay`) nếu video đó đang phát.
+  - Thêm hỗ trợ **Video Live**: nhận diện `StreamType.LIVE_STREAM`, hiện nhãn đỏ **`LIVE`**, mục **Thiết lập video Live** (Bộ lọc Live + Tự bật Chỉ nhạc khi xem Live), nút **`Về trực tiếp (LIVE)`**, tự tắt auto-next khi xem Live.
+  - Xin quyền **`POST_NOTIFICATIONS`** trên Android 13+ và gắn **`artworkUri`** vào `MediaMetadata`.

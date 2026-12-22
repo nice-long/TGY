@@ -1,16 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ripple xmlns:android="http://schemas.android.com/apk/res/android"
-    android:color="#44FFFFFF">
-    <item>
-        <shape android:shape="rectangle">
-            <gradient
-                android:angle="0"
-                android:startColor="#3DFF3B9A"
-                android:endColor="#29FF6EC7" />
-            <stroke
-                android:width="1.2dp"
-                android:color="#FF3B9A" />
-            <corners android:radius="20dp" />
-        </shape>
-    </item>
-</ripple>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#55FF2E93"><item><layer-list>
+  <item><shape><gradient android:angle="0" android:startColor="#FFB3DA" android:endColor="#22E4FF" /><corners android:topLeftRadius="12dp" android:bottomRightRadius="12dp" android:topRightRadius="2dp" android:bottomLeftRadius="2dp" /></shape></item>
+  <item android:left="1dp" android:top="1dp" android:right="1dp" android:bottom="1dp"><shape><gradient android:angle="0" android:startColor="#FF2E93" android:endColor="#8B3DFF" /><corners android:topLeftRadius="11dp" android:bottomRightRadius="11dp" android:topRightRadius="1dp" android:bottomLeftRadius="1dp" /></shape></item>
+</layer-list></item></ripple>

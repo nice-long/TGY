@@ -118,7 +118,12 @@ class LibraryAdapter(
         val time = if (showTime) formatClockTime(item.lastWatchedAt) else ""
         holder.tvMeta.text = if (time.isNotEmpty()) "$ch • $time" else ch
 
-        val durText = VideoAdapter.formatDuration(item.durationSec)
+        val durText = if (item.isLive) "LIVE" else VideoAdapter.formatDuration(item.durationSec)
+        if (item.isLive) {
+            holder.tvDuration.setBackgroundColor(android.graphics.Color.parseColor("#E53935"))
+        } else {
+            holder.tvDuration.setBackgroundResource(R.drawable.bg_badge_duration)
+        }
         if (durText.isNotEmpty()) {
             holder.tvDuration.text = durText
             holder.tvDuration.visibility = View.VISIBLE
