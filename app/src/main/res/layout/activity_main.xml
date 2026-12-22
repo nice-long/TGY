@@ -661,16 +661,40 @@
                     android:orientation="vertical"
                     android:paddingBottom="14dp">
 
-                    <!-- Title & Info Row -->
-                    <TextView
-                        android:id="@+id/tvStatus"
+                    <!-- Title & More (⋮) Row -->
+                    <LinearLayout
+                        android:id="@+id/playerTitleRow"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Chọn 1 video từ Trang chủ hoặc dán link ✨"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp"
-                        android:textStyle="bold"
-                        android:lineSpacingExtra="2dp" />
+                        android:orientation="horizontal"
+                        android:gravity="top">
+
+                        <TextView
+                            android:id="@+id/tvStatus"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Chọn 1 video từ Trang chủ hoặc dán link ✨"
+                            android:textColor="@color/text_primary"
+                            android:textSize="15.5sp"
+                            android:textStyle="bold"
+                            android:maxLines="2"
+                            android:ellipsize="end"
+                            android:lineSpacingExtra="2dp" />
+
+                        <ImageView
+                            android:id="@+id/btnPlayerMore"
+                            android:layout_width="34dp"
+                            android:layout_height="34dp"
+                            android:layout_marginStart="6dp"
+                            android:padding="5dp"
+                            android:src="@drawable/ic_more_vert"
+                            android:background="?attr/selectableItemBackgroundBorderless"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:contentDescription="Chia sẻ và tùy chọn"
+                            app:tint="@color/text_primary" />
+                    </LinearLayout>
 
                     <LinearLayout
                         android:id="@+id/playerMetaRow"
@@ -879,6 +903,27 @@
                                 android:layout_marginStart="6dp"
                                 android:text="Cài đặt video"
                                 android:textColor="@color/text_primary"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/btnAddToPlaylist"
+                            android:layout_width="wrap_content"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="8dp"
+                            android:paddingHorizontal="12dp"
+                            android:orientation="horizontal"
+                            android:gravity="center"
+                            android:background="@drawable/bg_btn_glass"
+                            android:clickable="true"
+                            android:focusable="true">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="+ Playlist"
+                                android:textColor="@color/neon_pink_soft"
                                 android:textSize="12sp"
                                 android:textStyle="bold" />
                         </LinearLayout>

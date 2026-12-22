@@ -1,8 +1,5 @@
 package com.tgy.player
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.util.LruCache
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -14,19 +11,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
 class LibraryAdapter(
-    private val onClick: (VideoCard) -> Unit
+    private val onClick: (VideoCard) -> Unit,
+    private val onDelete: ((VideoCard) -> Unit)? = null
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     sealed class Row {
         data class Header(val title: String) : Row()
-        data class Item(val card: VideoCard, val showTime: Boolean) : Row()
+        data class Item(val card: VideoCard, val showTime: Boolean, val showDelete: Boolean) : Row()
     }
 
     private val rows = mutableListOf<Row>()
@@ -52,26 +49,27 @@ class LibraryAdapter(
             val itemDay = startOfDayMs(timestampMs)
             val today = startOfDayMs(nowMs)
             val oneDay = 24L * 60L * 60L * 1000L
+            val dateStr = SimpleDateFormat("dd/MM/yyyy", Locale("vi", "VN")).format(Date(timestampMs))
             return when {
-                itemDay >= today -> "Hôm nay"
-                itemDay >= today - oneDay -> "Hôm qua"
-                else -> SimpleDateFormat("dd/MM/yyyy", Locale("vi", "VN")).format(Date(timestampMs))
+                itemDay >= today -> "Hôm nay • $dateStr"
+                itemDay >= today - oneDay -> "Hôm qua • $dateStr"
+                else -> dateStr
             }
         }
 
-        private fun formatClockTime(timestampMs: Long): String {
+        private fun formatClockDateTime(timestampMs: Long): String {
             if (timestampMs <= 0L) return ""
-            return SimpleDateFormat("HH:mm", Locale("vi", "VN")).format(Date(timestampMs))
+            return SimpleDateFormat("HH:mm • dd/MM/yyyy", Locale("vi", "VN")).format(Date(timestampMs))
         }
     }
 
-    fun submitGrouped(items: List<VideoCard>, showTime: Boolean) {
+    fun submitGrouped(items: List<VideoCard>, showTime: Boolean, allowDelete: Boolean = true) {
         rows.clear()
         if (items.isNotEmpty()) {
             val nowMs = System.currentTimeMillis()
             val hasAnyTimestamp = items.any { it.lastWatchedAt > 0L }
             if (!hasAnyTimestamp) {
-                items.forEach { rows.add(Row.Item(it, showTime = false)) }
+                items.forEach { rows.add(Row.Item(it, showTime = false, showDelete = allowDelete)) }
             } else {
                 var lastHeader: String? = null
                 for (item in items) {
@@ -80,7 +78,7 @@ class LibraryAdapter(
                         rows.add(Row.Header(label))
                         lastHeader = label
                     }
-                    rows.add(Row.Item(item, showTime = showTime))
+                    rows.add(Row.Item(item, showTime = showTime, showDelete = allowDelete))
                 }
             }
         }
@@ -108,14 +106,14 @@ class LibraryAdapter(
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         when (val row = rows[position]) {
             is Row.Header -> (holder as HeaderVH).tvDateHeader.text = row.title
-            is Row.Item -> bindItem(holder as ItemVH, row.card, row.showTime)
+            is Row.Item -> bindItem(holder as ItemVH, row.card, row.showTime, row.showDelete)
         }
     }
 
-    private fun bindItem(holder: ItemVH, item: VideoCard, showTime: Boolean) {
+    private fun bindItem(holder: ItemVH, item: VideoCard, showTime: Boolean, showDelete: Boolean) {
         holder.tvTitle.text = item.title
         val ch = item.channel.ifBlank { "YouTube" }
-        val time = if (showTime) formatClockTime(item.lastWatchedAt) else ""
+        val time = if (showTime) formatClockDateTime(item.lastWatchedAt) else ""
         holder.tvMeta.text = if (time.isNotEmpty()) "$ch • $time" else ch
 
         val durText = if (item.isLive) "LIVE" else VideoAdapter.formatDuration(item.durationSec)
@@ -157,6 +155,14 @@ class LibraryAdapter(
             }
         }
 
+        if (showDelete && onDelete != null) {
+            holder.btnDeleteItem.visibility = View.VISIBLE
+            holder.btnDeleteItem.setOnClickListener { onDelete.invoke(item) }
+        } else {
+            holder.btnDeleteItem.visibility = View.GONE
+            holder.btnDeleteItem.setOnClickListener(null)
+        }
+
         holder.itemView.setOnClickListener { onClick(item) }
     }
 
@@ -169,5 +175,6 @@ class LibraryAdapter(
         val tvDuration: TextView = view.findViewById(R.id.tvDuration)
         val tvTitle: TextView = view.findViewById(R.id.tvTitle)
         val tvMeta: TextView = view.findViewById(R.id.tvMeta)
+        val btnDeleteItem: ImageView = view.findViewById(R.id.btnDeleteItem)
     }
 }

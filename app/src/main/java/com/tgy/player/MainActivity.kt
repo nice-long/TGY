@@ -284,6 +284,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var pipReceiverRegistered = false
+    private var activePlaylistName: String? = null
+    private var currentShortPos: Int = -1
+    private var currentShortFallbackUrl: String = ""
+    private var shortTriedFallback: Boolean = false
+    private var shortPrefetchedForPos: Int = -1
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -323,7 +328,7 @@ class MainActivity : AppCompatActivity() {
                     updateMiniPlayerUi()
                     if (!title.isNullOrBlank()) {
                         binding.tvStatus.text = title
-                        binding.tvStatus.visibility = View.GONE
+                        binding.tvStatus.visibility = View.VISIBLE
                         binding.tvPlayerTopTitle.text = title
                     }
                 }
@@ -936,9 +941,51 @@ class MainActivity : AppCompatActivity() {
         relatedAdapter = VideoAdapter(isLargeHomeCard = false) { item ->
             openVideo(item.url, titleHint = item.title, pushHistory = true)
         }
-        libraryAdapter = LibraryAdapter { item ->
-            openVideo(item.url, titleHint = item.title, pushHistory = true)
-        }
+        libraryAdapter = LibraryAdapter(
+            onClick = { item ->
+                if (item.url.startsWith(PLAYLIST_PREFIX)) {
+                    activePlaylistName = item.url.removePrefix(PLAYLIST_PREFIX)
+                    refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
+                } else {
+                    openVideo(item.url, titleHint = item.title, pushHistory = true)
+                }
+            },
+            onDelete = { item ->
+                when {
+                    item.url.startsWith(PLAYLIST_PREFIX) -> {
+                        val plName = item.url.removePrefix(PLAYLIST_PREFIX)
+                        AlertDialog.Builder(this)
+                            .setTitle("Xóa playlist?")
+                            .setMessage("Xóa playlist \"$plName\" khỏi thư viện TGY?")
+                            .setPositiveButton("Xóa") { _, _ ->
+                                library.deletePlaylist(plName)
+                                scheduleCloudSync()
+                                refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
+                            }
+                            .setNegativeButton("Hủy", null)
+                            .show()
+                    }
+                    currentLibKey == LocalLibrary.KEY_LOCAL_MUSIC -> {
+                        library.hideLocalMusic(item.url)
+                        Toast.makeText(this, "Đã ẩn khỏi TGY (file gốc trên máy vẫn giữ nguyên)", Toast.LENGTH_SHORT).show()
+                        refreshLibrary(LocalLibrary.KEY_LOCAL_MUSIC, pushHistory = false)
+                    }
+                    currentLibKey == LocalLibrary.KEY_PLAYLISTS && activePlaylistName != null -> {
+                        val plName = activePlaylistName!!
+                        library.removeFromPlaylist(plName, item.url)
+                        Toast.makeText(this, "Đã xóa khỏi \"$plName\"", Toast.LENGTH_SHORT).show()
+                        scheduleCloudSync()
+                        refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
+                    }
+                    else -> {
+                        library.removeFromKey(currentLibKey, item.url)
+                        Toast.makeText(this, "Đã xóa khỏi danh sách", Toast.LENGTH_SHORT).show()
+                        scheduleCloudSync()
+                        refreshLibrary(currentLibKey, pushHistory = false)
+                    }
+                }
+            }
+        )
 
         setupCategoryChips()
         VideoAdapter.onChannelClick = { showChannel(it.channelUrl, it.channel) }
@@ -2961,9 +3008,13 @@ class MainActivity : AppCompatActivity() {
         binding.btnCreatePlaylist.visibility =
             if (key == LocalLibrary.KEY_PLAYLISTS) View.VISIBLE else View.GONE
 
+        if (key != LocalLibrary.KEY_PLAYLISTS) {
+            activePlaylistName = null
+        }
+
         if (isLocalMusic) {
             if (!LocalMusicHelper.hasPermission(this)) {
-                libraryAdapter.submitGrouped(emptyList(), showTime = false)
+                libraryAdapter.submitGrouped(emptyList(), showTime = false, allowDelete = false)
                 binding.tvLibCount.text = "Chưa có quyền đọc nhạc"
                 binding.tvLibEmpty.visibility = View.VISIBLE
                 binding.btnClearHistory.visibility = View.GONE
@@ -2971,9 +3022,10 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             lifecycleScope.launch {
-                localMusicCache = LocalMusicHelper.scanAudio(this@MainActivity)
+                val hidden = library.getHiddenLocalUrls()
+                localMusicCache = LocalMusicHelper.scanAudio(this@MainActivity).filterNot { it.url in hidden }
                 if (currentLibKey == LocalLibrary.KEY_LOCAL_MUSIC) {
-                    libraryAdapter.submitGrouped(localMusicCache, showTime = false)
+                    libraryAdapter.submitGrouped(localMusicCache, showTime = false, allowDelete = true)
                     binding.tvLibCount.text = "${localMusicCache.size} bài nhạc trên máy"
                     binding.tvLibEmpty.visibility = if (localMusicCache.isEmpty()) View.VISIBLE else View.GONE
                     binding.btnClearHistory.visibility = View.GONE
@@ -2982,18 +3034,50 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val list = if (key == LocalLibrary.KEY_PLAYLISTS) {
-            library.getAllPlaylistItemsFlattened()
-        } else {
-            library.getList(key)
+        if (key == LocalLibrary.KEY_PLAYLISTS) {
+            val selectedPl = activePlaylistName
+            if (selectedPl == null) {
+                val names = library.getPlaylistNames()
+                val plCards = names.map { name ->
+                    val plItems = library.getPlaylistItems(name)
+                    VideoCard(
+                        title = name,
+                        url = PLAYLIST_PREFIX + name,
+                        channel = "${plItems.size} video • Bấm để mở",
+                        thumbnailUrl = plItems.firstOrNull()?.thumbnailUrl.orEmpty()
+                    )
+                }
+                libraryAdapter.submitGrouped(plCards, showTime = false, allowDelete = true)
+                binding.tvLibCount.text = "${names.size} playlist"
+                binding.tvLibEmpty.visibility = if (plCards.isEmpty()) View.VISIBLE else View.GONE
+                binding.btnClearHistory.visibility = View.GONE
+                return
+            } else {
+                val plItems = library.getPlaylistItems(selectedPl)
+                libraryAdapter.submitGrouped(plItems, showTime = false, allowDelete = true)
+                binding.tvLibCount.text = "Playlist: $selectedPl (${plItems.size} video)"
+                binding.tvLibEmpty.visibility = if (plItems.isEmpty()) View.VISIBLE else View.GONE
+                binding.btnClearHistory.visibility = View.VISIBLE
+                binding.btnClearHistory.text = "← Playlist"
+                binding.btnClearHistory.setOnClickListener {
+                    activePlaylistName = null
+                    binding.btnClearHistory.text = "Xóa hết"
+                    refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
+                }
+                return
+            }
         }
-        libraryAdapter.submitGrouped(list, showTime = isHistory)
-        binding.tvLibCount.text = if (key == LocalLibrary.KEY_PLAYLISTS) {
-            val plCount = library.getPlaylistNames().size
-            "$plCount playlist • ${list.size} video"
-        } else {
-            "${list.size} video"
+
+        binding.btnClearHistory.text = "Xóa hết"
+        binding.btnClearHistory.setOnClickListener {
+            library.clearKey(LocalLibrary.KEY_HISTORY)
+            refreshLibrary(LocalLibrary.KEY_HISTORY, pushHistory = false)
+            Toast.makeText(this, "Đã xóa lịch sử", Toast.LENGTH_SHORT).show()
         }
+
+        val list = library.getList(key)
+        libraryAdapter.submitGrouped(list, showTime = isHistory, allowDelete = true)
+        binding.tvLibCount.text = "${list.size} video"
         binding.tvLibEmpty.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
         binding.btnClearHistory.visibility =
             if (isHistory && list.isNotEmpty()) View.VISIBLE else View.GONE
@@ -3053,7 +3137,7 @@ class MainActivity : AppCompatActivity() {
             activeVideoUrl = url
             activeVideoTitle = titleHint.ifBlank { "Nhạc trên máy" }
             binding.tvStatus.text = activeVideoTitle
-            binding.tvStatus.visibility = View.GONE
+            binding.tvStatus.visibility = View.VISIBLE
             binding.tvPlayerTopTitle.text = activeVideoTitle
             binding.tvPlayerChannel.text = "Music Local • Ngoại tuyến"
             binding.audioOnlyOverlay.visibility = View.VISIBLE
@@ -3147,7 +3231,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 binding.tvStatus.text = stream.title
-                binding.tvStatus.visibility = View.GONE
+                binding.tvStatus.visibility = View.VISIBLE
                 binding.tvPlayerTopTitle.text = stream.title
                 binding.tvPlayerChannel.text = stream.channel
                 binding.tvQualityBadge.text = if (stream.isLive && !stream.infoText.startsWith("LIVE")) "LIVE • ${stream.infoText}" else stream.infoText
@@ -3285,6 +3369,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val PLAYLIST_PREFIX = "tgy://playlist/"
         private const val ACTION_PIP_REW10 = "com.tgy.player.action.PIP_REW10"
         private const val ACTION_PIP_PLAY_PAUSE = "com.tgy.player.action.PIP_PLAY_PAUSE"
         private const val ACTION_PIP_FF10 = "com.tgy.player.action.PIP_FF10"
@@ -3417,6 +3502,48 @@ class MainActivity : AppCompatActivity() {
                 addListener(object : Player.Listener {
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         updateKeepScreenOn()
+                    }
+
+                    override fun onRenderedFirstFrame() {
+                        val pos = currentShortPos
+                        if (pos >= 0) {
+                            shortsAdapter.getHolder(pos)?.let { h ->
+                                h.pbLoading.visibility = View.GONE
+                                h.ivThumb.visibility = View.GONE
+                            }
+                            if (shortPrefetchedForPos != pos) {
+                                shortPrefetchedForPos = pos
+                                preloadShortsAround(pos)
+                            }
+                        }
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        val pos = currentShortPos
+                        val h = if (pos >= 0) shortsAdapter.getHolder(pos) else null
+                        when (playbackState) {
+                            Player.STATE_BUFFERING -> h?.pbLoading?.visibility = View.VISIBLE
+                            Player.STATE_READY -> h?.pbLoading?.visibility = View.GONE
+                            else -> Unit
+                        }
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        val sp = shortsPlayer ?: return
+                        if (!shortTriedFallback && currentShortFallbackUrl.isNotBlank()) {
+                            shortTriedFallback = true
+                            sp.setMediaSource(ShortsCache.source(applicationContext, currentShortFallbackUrl))
+                            sp.volume = if (shortsMuted) 0f else 1f
+                            sp.prepare()
+                            sp.play()
+                            return
+                        }
+                        if (currentShortPos >= 0) {
+                            shortsAdapter.getHolder(currentShortPos)?.let { h ->
+                                h.pbLoading.visibility = View.GONE
+                                h.ivThumb.visibility = View.VISIBLE
+                            }
+                        }
                     }
                 })
             }
@@ -3559,6 +3686,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun pickFallbackShortUrl(stream: ExtractedStream, primary: String): String {
+        val hls = stream.qualityOptions.firstOrNull { it.isHls && it.url.isNotBlank() && it.url != primary }?.url
+        if (!hls.isNullOrBlank()) return hls
+        val merged = if (stream.hdVideoUrl.isNotBlank() && stream.hdAudioUrl.isNotBlank()) {
+            stream.hdVideoUrl + "\n" + stream.hdAudioUrl
+        } else ""
+        if (merged.isNotBlank() && merged != primary) return merged
+        val other = stream.qualityOptions.firstOrNull { it.url.isNotBlank() && it.url != primary }?.url.orEmpty()
+        if (other.isNotBlank()) return other
+        return if (stream.url.isNotBlank() && stream.url != primary) stream.url else ""
+    }
+
     private fun pickBestShortUrl(stream: ExtractedStream): String {
         val directOpts = stream.qualityOptions.filter { !it.isHls && it.url.isNotBlank() }
         // Ưu tiên luồng MP4 gộp sẵn 360p-720p: load nhanh gấp nhiều lần so với 1080p tách tiếng
@@ -3674,15 +3813,15 @@ class MainActivity : AppCompatActivity() {
         val key = YouTubeUrlUtils.dedupKey(card.url)
         val cachedUrl = shortsStreamCache[key].orEmpty()
         if (cachedUrl.isNotBlank()) {
+            currentShortPos = position
+            shortTriedFallback = false
+            currentShortFallbackUrl = ""
             sp.setMediaSource(ShortsCache.source(applicationContext, cachedUrl))
             sp.volume = if (shortsMuted) 0f else 1f
             sp.prepare()
             sp.play()
-            holder?.pbLoading?.visibility = View.GONE
-            holder?.ivThumb?.visibility = View.GONE
             library.addToHistory(card)
             scheduleCloudSync(delayMs = 4000L)
-            preloadShortsAround(position)
             return
         }
 
@@ -3691,24 +3830,105 @@ class MainActivity : AppCompatActivity() {
                 val bestUrl = pickBestShortUrl(stream)
                 shortsStreamCache[key] = bestUrl
                 if (currentTab != TAB_SHORTS || binding.vpShorts.currentItem != position) return@onSuccess
+                currentShortPos = position
+                shortTriedFallback = false
+                currentShortFallbackUrl = pickFallbackShortUrl(stream, bestUrl)
                 sp.setMediaSource(ShortsCache.source(applicationContext, bestUrl))
                 sp.volume = if (shortsMuted) 0f else 1f
                 sp.prepare()
                 sp.play()
-                shortsAdapter.getHolder(position)?.let { h ->
-                    h.pbLoading.visibility = View.GONE
-                    h.ivThumb.visibility = View.GONE
-                }
                 library.addToHistory(card)
                 scheduleCloudSync(delayMs = 4000L)
-                preloadShortsAround(position)
             }.onFailure {
                 shortsAdapter.getHolder(position)?.pbLoading?.visibility = View.GONE
             }
         }
     }
 
-    private fun showCreatePlaylistDialog() {
+    private fun currentShareUrl(): String {
+        val raw = currentStream?.sourceUrl?.takeIf { it.isNotBlank() } ?: activeVideoUrl.orEmpty()
+        return if (raw.isNotBlank()) YouTubeUrlUtils.normalizeUrl(raw) else ""
+    }
+
+    private fun showPlayerMoreMenu() {
+        val shareUrl = currentShareUrl()
+        val title = currentStream?.title ?: activeVideoTitle.ifBlank { "Video TGY" }
+        val options = arrayOf(
+            "Chia sẻ link YouTube",
+            "Sao chép link YouTube",
+            "Thêm vào playlist"
+        )
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        if (shareUrl.isBlank()) {
+                            Toast.makeText(this, "Chưa có link video để chia sẻ", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, title)
+                                putExtra(Intent.EXTRA_TEXT, shareUrl)
+                            }
+                            startActivity(Intent.createChooser(send, "Chia sẻ link YouTube"))
+                        }
+                    }
+                    1 -> {
+                        if (shareUrl.isBlank()) {
+                            Toast.makeText(this, "Chưa có link video để sao chép", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("YouTube Link", shareUrl))
+                            Toast.makeText(this, "Đã sao chép link YouTube", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    2 -> showAddToPlaylistDialog()
+                }
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
+    }
+
+    private fun showAddToPlaylistDialog() {
+        val url = currentShareUrl()
+        if (url.isBlank()) {
+            Toast.makeText(this, "Chưa có video nào đang mở", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val stream = currentStream
+        val card = VideoCard(
+            title = stream?.title ?: activeVideoTitle.ifBlank { "Video" },
+            url = url,
+            channel = stream?.channel ?: "YouTube",
+            thumbnailUrl = stream?.thumbnailUrl.orEmpty(),
+            durationSec = stream?.durationSec ?: -1L,
+            isLive = stream?.isLive == true
+        )
+        val names = library.getPlaylistNames()
+        val items = Array(names.size + 1) { idx ->
+            if (idx == 0) "+ Tạo playlist mới..." else names[idx - 1]
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Lưu vào playlist")
+            .setItems(items) { _, which ->
+                if (which == 0) {
+                    showCreatePlaylistDialog(autoAddCard = card)
+                } else {
+                    val chosen = names[which - 1]
+                    library.addToPlaylist(chosen, card)
+                    scheduleCloudSync()
+                    Toast.makeText(this, "Đã lưu vào \"$chosen\"", Toast.LENGTH_SHORT).show()
+                    if (currentTab == TAB_LIBRARY && currentLibKey == LocalLibrary.KEY_PLAYLISTS) {
+                        refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
+                    }
+                }
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
+    }
+
+    private fun showCreatePlaylistDialog(autoAddCard: VideoCard? = null) {
         val input = EditText(this).apply {
             hint = "Tên playlist mới (vd: Nhạc học bài)"
             setPadding(32, 24, 32, 24)
@@ -3719,9 +3939,16 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Tạo") { _, _ ->
                 val name = input.text?.toString().orEmpty().trim()
                 if (library.createPlaylist(name)) {
-                    Toast.makeText(this, "Đã tạo playlist \"$name\"", Toast.LENGTH_SHORT).show()
+                    if (autoAddCard != null) {
+                        library.addToPlaylist(name, autoAddCard)
+                        Toast.makeText(this, "Đã tạo & lưu vào \"$name\"", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "Đã tạo playlist \"$name\"", Toast.LENGTH_SHORT).show()
+                    }
                     scheduleCloudSync()
-                    refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
+                    if (currentTab == TAB_LIBRARY && currentLibKey == LocalLibrary.KEY_PLAYLISTS) {
+                        refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
+                    }
                 } else {
                     Toast.makeText(this, "Tên playlist trống hoặc đã tồn tại", Toast.LENGTH_SHORT).show()
                 }
@@ -3764,6 +3991,8 @@ class MainActivity : AppCompatActivity() {
                 updateMiniPlayerUi()
             }
         }
+        binding.btnPlayerMore.setOnClickListener { showPlayerMoreMenu() }
+        binding.btnAddToPlaylist.setOnClickListener { showAddToPlaylistDialog() }
         binding.btnMiniClose.setOnClickListener {
             miniPlayerDismissed = true
             controller?.pause()
