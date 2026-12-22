@@ -7,8 +7,13 @@ data class VideoCard(
     val thumbnailUrl: String = "",
     val durationSec: Long = -1L,
     val lastWatchedAt: Long = 0L,
-    val isLive: Boolean = false
+    val isLive: Boolean = false,
+    val viewCount: Long = -1L,
+    val uploaded: String = "",
+    val channelUrl: String = ""
 )
+
+data class ChannelPage(val name: String, val videos: List<VideoCard>)
 
 data class VideoQualityOption(
     val label: String,
@@ -44,7 +49,10 @@ data class ExtractedStream(
     val subtitles: List<SubtitleOption> = emptyList(),
     val chapters: List<VideoChapter> = emptyList(),
     val qualityOptions: List<VideoQualityOption> = emptyList(),
-    val isLive: Boolean = false
+    val isLive: Boolean = false,
+    val viewCount: Long = -1L,
+    val likeCount: Long = -1L,
+    val channelUrl: String = ""
 )
 
 data class FeedFilterResult(

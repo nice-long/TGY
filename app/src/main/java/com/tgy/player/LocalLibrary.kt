@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class LocalLibrary(context: Context) {
+    private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences("tgy_library", Context.MODE_PRIVATE)
 
     companion object {
@@ -187,6 +188,7 @@ class LocalLibrary(context: Context) {
                 hidden.add(YouTubeUrlUtils.dedupKey(card.url))
             }
         }
+        hidden.removeAll(WatchProgress.keys(appContext))
         return hidden
     }
 

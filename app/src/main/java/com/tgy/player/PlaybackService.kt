@@ -24,6 +24,15 @@ class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
 
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var progressTicker: Runnable? = null
+
+    private fun savePosition(player: Player) {
+        val id = player.currentMediaItem?.mediaId ?: return
+        if (!id.startsWith("http") || player.isCurrentMediaItemLive) return
+        WatchProgress.save(this, id, player.currentPosition, player.duration)
+    }
+
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
@@ -47,6 +56,18 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
+        progressTicker = object : Runnable {
+            override fun run() {
+                savePosition(player)
+                handler.postDelayed(this, 5000L)
+            }
+        }.also { handler.post(it) }
+        player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying) savePosition(player)
+            }
+        })
+
         mediaSession = MediaSession.Builder(this, SkipPlayer(player)).build()
     }
 
@@ -62,6 +83,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        progressTicker?.let { handler.removeCallbacks(it) }
         mediaSession?.run {
             player.release()
             release()

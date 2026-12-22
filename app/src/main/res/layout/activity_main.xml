@@ -340,6 +340,7 @@
                     android:layout_height="match_parent"
                     android:background="#000000"
                     app:use_controller="true"
+                    app:surface_type="texture_view"
                     app:resize_mode="fit"
                     app:controller_layout_id="@layout/exo_player_control_view" />
 
@@ -1402,13 +1403,6 @@
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>
-
-    <com.tgy.player.TabTransitionOverlay
-        android:id="@+id/tabTransitionOverlay"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:elevation="30dp"
-        android:visibility="gone" />
 
     <com.tgy.player.LaunchSplashView
         android:id="@+id/launchSplashView"

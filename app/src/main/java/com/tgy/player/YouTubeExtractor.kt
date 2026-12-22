@@ -2,6 +2,9 @@ package com.tgy.player
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.schabi.newpipe.extractor.channel.ChannelInfo
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.kiosk.KioskInfo
@@ -21,7 +24,10 @@ object YouTubeExtractor {
             channel = uploaderName ?: "YouTube",
             thumbnailUrl = thumb,
             durationSec = duration,
-            isLive = (streamType == StreamType.LIVE_STREAM)
+            isLive = (streamType == StreamType.LIVE_STREAM),
+            viewCount = viewCount,
+            uploaded = textualUploadDate ?: "",
+            channelUrl = uploaderUrl ?: ""
         )
     }
 
@@ -164,7 +170,10 @@ object YouTubeExtractor {
                 subtitles = subtitles,
                 chapters = chapters,
                 qualityOptions = qualityOptions,
-                isLive = isLiveStream
+                isLive = isLiveStream,
+                viewCount = info.viewCount,
+                likeCount = info.likeCount,
+                channelUrl = info.uploaderUrl ?: ""
             )
         }
     }
@@ -179,6 +188,19 @@ object YouTubeExtractor {
                 .map { it.toCard() }
                 .dedupByVideoId()
                 .take(25)
+        }
+    }
+
+    suspend fun channelVideos(channelUrl: String): Result<ChannelPage> = withContext(Dispatchers.IO) {
+        runCatching {
+            val info = ChannelInfo.getInfo(ServiceList.YouTube, channelUrl)
+            val tab = info.tabs.first { it.contentFilters.contains(ChannelTabs.VIDEOS) }
+            val videos = ChannelTabInfo.getInfo(ServiceList.YouTube, tab).relatedItems
+                .filterIsInstance<StreamInfoItem>()
+                .filter { !it.url.isNullOrBlank() }
+                .map { it.toCard().copy(channel = info.name, channelUrl = channelUrl) }
+                .dedupByVideoId()
+            ChannelPage(info.name, videos)
         }
     }
 
