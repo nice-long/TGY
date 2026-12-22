@@ -4,6 +4,70 @@
     android:layout_height="match_parent"
     android:background="#660A0A0F">
 
+    <!-- Thanh cài đặt nhanh góc trên phải khi mở toàn màn hình -->
+    <LinearLayout
+        android:id="@+id/fsQuickBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="14dp"
+        android:layout_marginEnd="16dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/btnFsSpeed"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginEnd="8dp"
+            android:gravity="center"
+            android:paddingHorizontal="12dp"
+            android:background="@drawable/bg_btn_glass"
+            android:text="1.0x"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:clickable="true"
+            android:focusable="true" />
+
+        <TextView
+            android:id="@+id/btnFsPitch"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginEnd="8dp"
+            android:gravity="center"
+            android:paddingHorizontal="12dp"
+            android:background="@drawable/bg_btn_glass"
+            android:text="Pitch"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:clickable="true"
+            android:focusable="true" />
+
+        <ImageButton
+            android:id="@+id/btnFsPip"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginEnd="8dp"
+            android:padding="7dp"
+            android:background="@drawable/bg_btn_glass"
+            android:src="@drawable/ic_pip"
+            android:scaleType="fitCenter"
+            android:contentDescription="Pop-up PiP" />
+
+        <ImageButton
+            android:id="@+id/btnFsSettings"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:padding="7dp"
+            android:background="@drawable/bg_btn_glass"
+            android:src="@drawable/ic_settings"
+            android:scaleType="fitCenter"
+            android:contentDescription="Cài đặt video" />
+    </LinearLayout>
+
     <!-- Center controls: lightning rewind, melting drip play/pause, lightning forward -->
     <LinearLayout
         android:layout_width="wrap_content"

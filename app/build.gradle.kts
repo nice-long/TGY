@@ -11,8 +11,8 @@ android {
         applicationId = "com.luna.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 25
-        versionName = "2.14.0"
+        versionCode = 27
+        versionName = "2.15.1"
     }
 
     buildTypes {
@@ -57,6 +57,8 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
+    implementation("androidx.media3:media3-datasource:$media3Version")
+    implementation("androidx.media3:media3-database:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
     implementation("com.google.guava:guava:33.3.1-android")
 

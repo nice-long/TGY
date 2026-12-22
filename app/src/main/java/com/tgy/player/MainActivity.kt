@@ -110,6 +110,11 @@ class MainActivity : AppCompatActivity() {
     private var shortsMuted = false
     private var shortsTopic = "foryou"
     private var shortsLoadedOnce = false
+    private var shortsOverlayHidden = false
+    private var shortsLoadingMore = false
+    private var shortsPageIndex = 0
+    private val shortsStreamCache = LinkedHashMap<String, String>()
+    private var fsRelatedOpen = false
     private var lastLibSubKey = LocalLibrary.KEY_LIKED
     private var localMusicCache: List<VideoCard> = emptyList()
 
@@ -226,6 +231,7 @@ class MainActivity : AppCompatActivity() {
                 Player.STATE_BUFFERING -> {
                     if (binding.tvErrorBanner.visibility != View.VISIBLE && currentStream == null) {
                         binding.tvStatus.text = "Đang tải luồng video..."
+                        binding.tvStatus.visibility = View.VISIBLE
                     }
                 }
                 Player.STATE_READY -> {
@@ -233,6 +239,7 @@ class MainActivity : AppCompatActivity() {
                     val title = controller?.mediaMetadata?.title?.toString()
                     if (!title.isNullOrBlank()) {
                         binding.tvStatus.text = title
+                        binding.tvStatus.visibility = View.GONE
                         binding.tvPlayerTopTitle.text = title
                     }
                 }
@@ -295,6 +302,7 @@ class MainActivity : AppCompatActivity() {
         setupFullscreenButton()
         setupLibraryControls()
         setupShorts()
+        setupRelatedPaging()
         setupBackNavigation()
         applyNormalPlayerHeight()
         updateBackButtonsVisibility()
@@ -387,6 +395,7 @@ class MainActivity : AppCompatActivity() {
         val libHdrBaseBottom = binding.libraryHeader.paddingBottom
 
         val playerTopBaseTop = binding.playerTopBar.paddingTop
+        val shortsTopBaseTop = binding.shortsTopBar.paddingTop
         val playerTopBaseLeft = binding.playerTopBar.paddingLeft
         val playerTopBaseRight = binding.playerTopBar.paddingRight
         val playerTopBaseBottom = binding.playerTopBar.paddingBottom
@@ -424,6 +433,7 @@ class MainActivity : AppCompatActivity() {
             binding.libraryHeader.setPadding(
                 libHdrBaseLeft, libHdrBaseTop + bars.top, libHdrBaseRight, libHdrBaseBottom
             )
+            binding.shortsTopBar.setPadding(binding.shortsTopBar.paddingLeft, shortsTopBaseTop + statusBar.top, binding.shortsTopBar.paddingRight, binding.shortsTopBar.paddingBottom)
             binding.playerTopBar.setPadding(
                 playerTopBaseLeft, playerTopBaseTop + bars.top, playerTopBaseRight, playerTopBaseBottom
             )
@@ -871,6 +881,14 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun setupRelatedPaging() {
+        binding.controlsContainer.setOnScrollChangeListener { v, _, y, _, oldY ->
+            val content = (v as ViewGroup).getChildAt(0)
+            if (y > oldY && !isLoadingMoreRelated && currentStream != null &&
+                content.height - v.height - y < dp(400)) loadMoreRelatedVideos()
+        }
+    }
+
     private fun loadMoreHomeVideos() {
         if (!isHomeSearchMode && homeCategory == CAT_FOLLOW) return
         isLoadingMoreHome = true
@@ -922,15 +940,18 @@ class MainActivity : AppCompatActivity() {
         val startVideoUrl = activeVideoUrl
 
         lifecycleScope.launch {
-            YouTubeExtractor.search(query).onSuccess { list ->
-                val filtered = library.filterFeed(list, excludeKey = excludeKey, hideRecent24h = false)
-                val fresh = filtered.items.filter { existingKeys.add(YouTubeUrlUtils.dedupKey(it.url)) }
-                if (startVideoUrl == activeVideoUrl && fresh.isNotEmpty()) {
-                    currentRelatedItems.addAll(fresh)
-                    relatedAdapter.appendItems(fresh)
+            try {
+                YouTubeExtractor.search(query).onSuccess { list ->
+                    val filtered = library.filterFeed(list, excludeKey = excludeKey, hideRecent24h = false)
+                    val fresh = filtered.items.filter { existingKeys.add(YouTubeUrlUtils.dedupKey(it.url)) }
+                    if (startVideoUrl == activeVideoUrl && fresh.isNotEmpty()) {
+                        currentRelatedItems.addAll(fresh)
+                        relatedAdapter.appendItems(fresh)
+                    }
                 }
+            } finally {
+                isLoadingMoreRelated = false
             }
-            isLoadingMoreRelated = false
         }
     }
 
@@ -1790,6 +1811,12 @@ class MainActivity : AppCompatActivity() {
                 val start = e1 ?: return false
                 val height = binding.playerView.height
                 if (holdingSpeed || height <= 0 || e2.pointerCount > 1) return false
+                val w = binding.playerView.width
+                if (isFullscreen && !dragging && start.x > w * 0.3f && start.x < w * 0.7f) {
+                    val d = e2.y - start.y
+                    if (abs(d) > 90f && abs(d) > abs(e2.x - start.x) && fsRelatedOpen != (d < 0)) toggleFullscreenRelated(d < 0)
+                    return false
+                }
                 if (!dragging) {
                     val dy = abs(e2.y - start.y)
                     if (dy < slop || dy < abs(e2.x - start.x) * 1.5f) return false
@@ -1917,6 +1944,29 @@ class MainActivity : AppCompatActivity() {
     private fun setupFullscreenButton() {
         binding.playerView.findViewById<android.widget.ImageButton>(R.id.btnFullscreen)
             ?.setOnClickListener { setFullscreen(!isFullscreen) }
+        binding.playerView.findViewById<TextView>(R.id.btnFsSpeed)?.setOnClickListener {
+            val steps = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+            val idx = steps.indexOfFirst { abs(it - currentSpeed) < 0.05f }
+            val next = steps[(idx + 1) % steps.size]
+            currentSpeed = next
+            applySpeedAndPitch(); updateSpeedUi(); updateFsQuickBarUi()
+            updateSpeedUi()
+            updateFsQuickBarUi()
+        }
+        binding.playerView.findViewById<TextView>(R.id.btnFsPitch)?.setOnClickListener {
+            syncPitch = !syncPitch
+            binding.switchPitch.isChecked = syncPitch
+            applySpeedAndPitch(); updateSpeedUi(); updateFsQuickBarUi()
+            updateSpeedUi()
+            updateFsQuickBarUi()
+        }
+        binding.playerView.findViewById<android.widget.ImageButton>(R.id.btnFsPip)?.setOnClickListener {
+            setFullscreen(false)
+            enterPip()
+        }
+        binding.playerView.findViewById<android.widget.ImageButton>(R.id.btnFsSettings)?.setOnClickListener {
+            showVideoSettingsDialog()
+        }
     }
 
     private fun setFullscreen(on: Boolean) {
@@ -1925,6 +1975,7 @@ class MainActivity : AppCompatActivity() {
         val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
         val others = listOf<View>(binding.playerTopBar, binding.controlsContainer, binding.playerDivider, binding.bottomNav)
         others.forEach { it.visibility = if (on) View.GONE else View.VISIBLE }
+        if (!on) toggleFullscreenRelated(false)
         if (on) {
             val size = controller?.videoSize
             val vertical = size != null && size.height > size.width
@@ -1949,10 +2000,24 @@ class MainActivity : AppCompatActivity() {
         }
         binding.playerView.findViewById<android.widget.ImageButton>(R.id.btnFullscreen)
             ?.setImageResource(if (on) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen)
+        binding.playerView.findViewById<View>(R.id.fsQuickBar)?.visibility = if (on) View.VISIBLE else View.GONE
+        updateFsQuickBarUi()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (currentTab == TAB_PLAYER && !isInPictureInPictureMode) {
+            val isLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+            if (isLandscape && !isFullscreen) {
+                setFullscreen(true)
+                // vào full do xoay máy: để hệ thống xoay tiếp, dựng máy lại là thoát
+                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                return
+            } else if (!isLandscape && isFullscreen) {
+                setFullscreen(false)
+                return
+            }
+        }
         if (!isFullscreen && !isInPictureInPictureMode) {
             binding.playerContainer.post { if (!isFullscreen && !isInPictureInPictureMode) applyNormalPlayerHeight() }
         }
@@ -2864,6 +2929,7 @@ class MainActivity : AppCompatActivity() {
             activeVideoUrl = url
             activeVideoTitle = titleHint.ifBlank { "Nhạc trên máy" }
             binding.tvStatus.text = activeVideoTitle
+            binding.tvStatus.visibility = View.GONE
             binding.tvPlayerTopTitle.text = activeVideoTitle
             binding.tvPlayerChannel.text = "Music Local • Ngoại tuyến"
             binding.audioOnlyOverlay.visibility = View.VISIBLE
@@ -2912,6 +2978,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.tvErrorBanner.visibility = View.GONE
         binding.tvStatus.text = "Đang lấy link video..."
+        binding.tvStatus.visibility = View.VISIBLE
         binding.tvPlayerTopTitle.text = titleHint.ifBlank { "Đang tải video..." }
         binding.playerMetaRow.visibility = View.GONE
         channelRow?.visibility = View.GONE
@@ -2955,6 +3022,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 binding.tvStatus.text = stream.title
+                binding.tvStatus.visibility = View.GONE
                 binding.tvPlayerTopTitle.text = stream.title
                 binding.tvPlayerChannel.text = stream.channel
                 binding.tvQualityBadge.text = if (stream.isLive && !stream.infoText.startsWith("LIVE")) "LIVE • ${stream.infoText}" else stream.infoText
@@ -3001,6 +3069,7 @@ class MainActivity : AppCompatActivity() {
             }.onFailure { err ->
                 binding.videoTransitionOverlay.visibility = View.GONE
                 binding.tvStatus.text = "Không tải được video"
+                binding.tvStatus.visibility = View.VISIBLE
                 binding.tvPlayerTopTitle.text = "Lỗi tải video"
                 binding.tvErrorBanner.text = "Lỗi trích xuất: ${err.message ?: "Không rõ nguyên nhân"}"
                 binding.tvErrorBanner.visibility = View.VISIBLE
@@ -3209,22 +3278,55 @@ class MainActivity : AppCompatActivity() {
         }
         shortsPlayerView = PlayerView(this).apply {
             useController = false
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             player = shortsPlayer
         }
 
+        // Fullscreen related videos panel setup
+        binding.rvFsRelated.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
+        binding.rvFsRelated.adapter = relatedAdapter
+        binding.btnCloseFsRelated.setOnClickListener { toggleFullscreenRelated(false) }
+
+        val fsSwipeDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, vX: Float, vY: Float): Boolean {
+                if (!isFullscreen || e1 == null) return false
+                val dy = e2.y - e1.y
+                val dx = e2.x - e1.x
+                if (abs(dy) > abs(dx) && abs(dy) > 90f) {
+                    if (dy < 0 && !fsRelatedOpen) {
+                        toggleFullscreenRelated(true)
+                        return true
+                    } else if (dy > 0 && fsRelatedOpen) {
+                        toggleFullscreenRelated(false)
+                        return true
+                    }
+                }
+                return false
+            }
+        })
+        binding.fsRelatedHeader.setOnTouchListener { _, ev ->
+            fsSwipeDetector.onTouchEvent(ev)
+            true
+        }
         shortsAdapter = ShortsAdapter(
             scope = lifecycleScope,
             isLiked = { url -> library.contains(LocalLibrary.KEY_LIKED, url) },
             isSaved = { url -> library.contains(LocalLibrary.KEY_SAVED, url) },
             isMuted = { shortsMuted },
-            onTapTogglePlay = {
-                shortsPlayer?.let { p ->
-                    if (p.isPlaying) p.pause() else p.play()
-                }
+            isOverlayHidden = { shortsOverlayHidden },
+            onToggleOverlay = {
+                shortsOverlayHidden = !shortsOverlayHidden
+                shortsOverlayHidden
             },
-            onLike = { card ->
-                val liked = library.toggle(LocalLibrary.KEY_LIKED, card)
+            onTapTogglePlay = {
+                val p = shortsPlayer
+                if (p == null) false
+                else if (p.isPlaying) { p.pause(); false }
+                else { p.play(); true }
+            },
+            onLike = { card, forceLike ->
+                val already = library.contains(LocalLibrary.KEY_LIKED, card.url)
+                val liked = if (forceLike && already) true else library.toggle(LocalLibrary.KEY_LIKED, card)
                 if (liked) recoEngine.recordPositiveSignal(card, 3.0f)
                 scheduleCloudSync()
                 liked
@@ -3248,18 +3350,24 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
+        binding.vpShorts.offscreenPageLimit = 2
         binding.vpShorts.adapter = shortsAdapter
         binding.vpShorts.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {
                 super.onPageSelected(position)
                 if (currentTab == TAB_SHORTS) {
                     playShortAt(position)
+                    preloadShortsAround(position)
+                    if (position >= shortsAdapter.itemCount - 3) {
+                        loadMoreShorts()
+                    }
                 }
             }
         })
 
         fun selectTopic(topic: String) {
             shortsTopic = topic
+            shortsPageIndex = 0
             styleChip(binding.chipShortsForYou, topic == "foryou")
             styleChip(binding.chipShortsFun, topic == "fun")
             styleChip(binding.chipShortsMusic, topic == "music")
@@ -3271,7 +3379,92 @@ class MainActivity : AppCompatActivity() {
         binding.chipShortsFun.setOnClickListener { selectTopic("fun") }
         binding.chipShortsMusic.setOnClickListener { selectTopic("music") }
         binding.chipShortsStudy.setOnClickListener { selectTopic("study") }
-        binding.btnRefreshShorts.setOnClickListener { loadShortsFeed(shortsTopic) }
+        binding.btnRefreshShorts.setOnClickListener {
+            shortsPageIndex++
+            loadShortsFeed(shortsTopic)
+        }
+    }
+
+    private fun toggleFullscreenRelated(show: Boolean) {
+        fsRelatedOpen = show
+        val panel = binding.fullscreenRelatedPanel
+        panel.animate().cancel()
+        if (show) {
+            panel.visibility = View.VISIBLE
+            panel.translationY = panel.height.takeIf { it > 0 }?.toFloat() ?: 260f
+            panel.animate().translationY(0f).setDuration(220L).start()
+        } else {
+            panel.animate().translationY(panel.height.takeIf { it > 0 }?.toFloat() ?: 260f)
+                .setDuration(200L)
+                .withEndAction { panel.visibility = View.GONE }
+                .start()
+        }
+    }
+
+    private fun shortsQueryFor(topic: String, page: Int): String {
+        val suffixes = listOf("mới nhất", "hot", "viral", "2026", "hay nhất")
+        val suf = suffixes[page % suffixes.size]
+        return when (topic) {
+            "fun" -> "hài hước giải trí vietnam $suf #shorts"
+            "music" -> "nhạc hay remix cover $suf #shorts"
+            "study" -> "mẹo học tập kiến thức nhanh $suf #shorts"
+            else -> {
+                val q = recoEngine.nextDiscoveryQuery(page, listOf("viral vietnam #shorts", "trending #shorts"))
+                if (q.contains("short", ignoreCase = true)) "$q $suf" else "$q $suf #shorts"
+            }
+        }
+    }
+
+    private fun pickBestShortUrl(stream: ExtractedStream): String {
+        val muxed = stream.qualityOptions.filter { it.url.isNotBlank() }.maxByOrNull { it.height }?.url ?: stream.url
+        // "video\naudio": luồng HD tách tiếng
+        return if (stream.hdVideoUrl.isNotBlank() && stream.hdAudioUrl.isNotBlank())
+            stream.hdVideoUrl + "\n" + stream.hdAudioUrl else muxed
+    }
+
+    private fun preloadShortsAround(position: Int) {
+        val targets = listOf(position + 1, position + 2)
+        for (idx in targets) {
+            val card = shortsAdapter.getItem(idx) ?: continue
+            val key = YouTubeUrlUtils.dedupKey(card.url)
+            if (shortsStreamCache.containsKey(key)) continue
+            shortsStreamCache[key] = "" // mark in-flight
+            lifecycleScope.launch {
+                val res = YouTubeExtractor.extract(card.url)
+                res.onSuccess { stream ->
+                    shortsStreamCache[key] = pickBestShortUrl(stream)
+                    ShortsCache.prefetch(applicationContext, lifecycleScope, shortsStreamCache[key].orEmpty())
+                    if (shortsStreamCache.size > 30) {
+                        val first = shortsStreamCache.keys.firstOrNull()
+                        if (first != null) shortsStreamCache.remove(first)
+                    }
+                }.onFailure {
+                    shortsStreamCache.remove(key)
+                }
+            }
+        }
+    }
+
+    private fun loadMoreShorts() {
+        if (shortsLoadingMore) return
+        shortsLoadingMore = true
+        shortsPageIndex++
+        val query = shortsQueryFor(shortsTopic, shortsPageIndex)
+        lifecycleScope.launch {
+            try {
+                YouTubeExtractor.search(query).onSuccess { list ->
+                    val shortItems = list.filter { !it.isLive && (it.durationSec <= 0L || it.durationSec <= 120L) }
+                    val existing = (0 until shortsAdapter.itemCount)
+                        .mapNotNull { shortsAdapter.getItem(it)?.url }
+                        .map { YouTubeUrlUtils.dedupKey(it) }
+                        .toHashSet()
+                    val fresh = shortItems.filter { existing.add(YouTubeUrlUtils.dedupKey(it.url)) }
+                    if (fresh.isNotEmpty()) shortsAdapter.appendItems(fresh)
+                }
+            } finally {
+                shortsLoadingMore = false
+            }
+        }
     }
 
     private fun loadShortsFeed(topic: String) {
@@ -3279,20 +3472,10 @@ class MainActivity : AppCompatActivity() {
         shortsLoadedOnce = true
         binding.tvShortsStatus.text = "Đang tải Shorts..."
         binding.tvShortsStatus.visibility = View.VISIBLE
-
-        val query = when (topic) {
-            "fun" -> "hài hước giải trí vietnam #shorts"
-            "music" -> "nhạc hay remix cover #shorts"
-            "study" -> "mẹo học tập kiến thức nhanh #shorts"
-            else -> {
-                val q = recoEngine.nextDiscoveryQuery(0, listOf("viral vietnam #shorts", "trending #shorts"))
-                if (q.contains("short", ignoreCase = true)) q else "$q #shorts"
-            }
-        }
+        val query = shortsQueryFor(topic, shortsPageIndex)
 
         shortsLoadJob = lifecycleScope.launch {
-            val res = YouTubeExtractor.search(query)
-            res.onSuccess { list ->
+            YouTubeExtractor.search(query).onSuccess { list ->
                 val shortItems = list.filter { !it.isLive && (it.durationSec <= 0L || it.durationSec <= 120L) }
                 val finalItems = if (shortItems.isNotEmpty()) shortItems else list.filter { !it.isLive }
                 shortsAdapter.submitList(finalItems)
@@ -3302,7 +3485,10 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     binding.vpShorts.setCurrentItem(0, false)
                     binding.vpShorts.post {
-                        if (currentTab == TAB_SHORTS) playShortAt(0)
+                        if (currentTab == TAB_SHORTS) {
+                            playShortAt(0)
+                            preloadShortsAround(0)
+                        }
                     }
                 }
             }.onFailure {
@@ -3334,11 +3520,27 @@ class MainActivity : AppCompatActivity() {
             holder.ivThumb.visibility = View.VISIBLE
         }
 
+        val key = YouTubeUrlUtils.dedupKey(card.url)
+        val cachedUrl = shortsStreamCache[key].orEmpty()
+        if (cachedUrl.isNotBlank()) {
+            sp.setMediaSource(ShortsCache.source(applicationContext, cachedUrl))
+            sp.volume = if (shortsMuted) 0f else 1f
+            sp.prepare()
+            sp.play()
+            holder?.pbLoading?.visibility = View.GONE
+            holder?.ivThumb?.visibility = View.GONE
+            library.addToHistory(card)
+            scheduleCloudSync(delayMs = 4000L)
+            preloadShortsAround(position)
+            return
+        }
+
         shortsExtractJob = lifecycleScope.launch {
-            val res = YouTubeExtractor.extract(card.url)
-            res.onSuccess { stream ->
+            YouTubeExtractor.extract(card.url).onSuccess { stream ->
+                val bestUrl = pickBestShortUrl(stream)
+                shortsStreamCache[key] = bestUrl
                 if (currentTab != TAB_SHORTS || binding.vpShorts.currentItem != position) return@onSuccess
-                sp.setMediaItem(MediaItem.fromUri(stream.url))
+                sp.setMediaSource(ShortsCache.source(applicationContext, bestUrl))
                 sp.volume = if (shortsMuted) 0f else 1f
                 sp.prepare()
                 sp.play()
@@ -3348,6 +3550,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 library.addToHistory(card)
                 scheduleCloudSync(delayMs = 4000L)
+                preloadShortsAround(position)
             }.onFailure {
                 shortsAdapter.getHolder(position)?.pbLoading?.visibility = View.GONE
             }
@@ -3384,6 +3587,15 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_AUDIO_PERM && LocalMusicHelper.hasPermission(this)) {
             refreshLibrary(LocalLibrary.KEY_LOCAL_MUSIC, pushHistory = false)
+        }
+    }
+
+    private fun updateFsQuickBarUi() {
+        binding.playerView.findViewById<TextView>(R.id.btnFsSpeed)?.text =
+            String.format(java.util.Locale.US, "%.2fx", currentSpeed).replace(".00x", ".0x")
+        binding.playerView.findViewById<TextView>(R.id.btnFsPitch)?.apply {
+            text = if (syncPitch) "Pitch ON" else "Pitch"
+            setBackgroundResource(if (syncPitch) R.drawable.bg_btn_glass_active else R.drawable.bg_btn_glass)
         }
     }
 }

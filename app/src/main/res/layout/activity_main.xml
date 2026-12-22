@@ -286,30 +286,25 @@
         <!-- ================= TAB 2: ĐANG PHÁT ================= -->
 
         <!-- ================= TAB SHORTS (VERTICAL TIKTOK FEED) ================= -->
-        <FrameLayout
+        <LinearLayout
             android:id="@+id/tabShorts"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:orientation="vertical"
             android:background="#000000"
             android:visibility="gone">
 
-            <androidx.viewpager2.widget.ViewPager2
-                android:id="@+id/vpShorts"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:orientation="vertical" />
-
-            <!-- Thanh chọn chủ đề Shorts ở trên cùng -->
+            <!-- Thanh chọn chủ đề Shorts ở trên cùng (tự cộng safe status bar inset) -->
             <LinearLayout
+                android:id="@+id/shortsTopBar"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_gravity="top"
                 android:orientation="horizontal"
                 android:gravity="center_vertical"
                 android:paddingHorizontal="12dp"
-                android:paddingTop="14dp"
-                android:paddingBottom="10dp"
-                android:background="#55000000">
+                android:paddingTop="10dp"
+                android:paddingBottom="8dp"
+                android:background="#CC090B10">
 
                 <HorizontalScrollView
                     android:layout_width="0dp"
@@ -397,16 +392,28 @@
                     android:contentDescription="Làm mới Shorts" />
             </LinearLayout>
 
-            <TextView
-                android:id="@+id/tvShortsStatus"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="center"
-                android:text="Đang tải Shorts..."
-                android:textColor="#FFFFFF"
-                android:textSize="14sp"
-                android:visibility="gone" />
-        </FrameLayout>
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1">
+
+                <androidx.viewpager2.widget.ViewPager2
+                    android:id="@+id/vpShorts"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:orientation="vertical" />
+
+                <TextView
+                    android:id="@+id/tvShortsStatus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:text="Đang tải Shorts..."
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:visibility="gone" />
+            </FrameLayout>
+        </LinearLayout>
 
         <LinearLayout
             android:id="@+id/tabPlayer"
@@ -440,6 +447,7 @@
 
                 <TextView
                     android:id="@+id/tvPlayerTopTitle"
+                    android:visibility="gone"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
@@ -540,6 +548,56 @@
                     android:textStyle="bold"
                     android:alpha="0"
                     android:visibility="gone" />
+
+                    <!-- Panel video liên quan khi vuốt lên ở chế độ toàn màn hình -->
+                    <LinearLayout
+                        android:id="@+id/fullscreenRelatedPanel"
+                        android:layout_width="match_parent"
+                        android:layout_height="240dp"
+                        android:layout_gravity="bottom"
+                        android:orientation="vertical"
+                        android:background="#E00B0D14"
+                        android:paddingHorizontal="12dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:id="@+id/fsRelatedHeader"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:paddingBottom="6dp">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Video liên quan • Vuốt xuống để ẩn"
+                                android:textColor="#FFFFFF"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <ImageView
+                                android:id="@+id/btnCloseFsRelated"
+                                android:layout_width="28dp"
+                                android:layout_height="28dp"
+                                android:padding="5dp"
+                                android:src="@drawable/ic_close"
+                                app:tint="#FFFFFF"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:contentDescription="Đóng" />
+                        </LinearLayout>
+
+                        <androidx.recyclerview.widget.RecyclerView
+                            android:id="@+id/rvFsRelated"
+                            android:layout_width="match_parent"
+                            android:layout_height="0dp"
+                            android:layout_weight="1"
+                            android:clipToPadding="false" />
+                    </LinearLayout>
 
                 <!-- Smooth transition overlay while extracting next video -->
                 <LinearLayout

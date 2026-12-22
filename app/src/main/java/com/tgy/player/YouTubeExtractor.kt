@@ -171,6 +171,10 @@ object YouTubeExtractor {
                 chapters = chapters,
                 qualityOptions = qualityOptions,
                 isLive = isLiveStream,
+                hdVideoUrl = info.videoOnlyStreams
+                    .filter { !it.content.isNullOrBlank() && it.format?.suffix.equals("mp4", true) && it.height in 480..1080 }
+                    .maxByOrNull { it.height }?.content ?: "",
+                hdAudioUrl = audioOnly?.content ?: "",
                 viewCount = info.viewCount,
                 likeCount = info.likeCount,
                 channelUrl = info.uploaderUrl ?: "",

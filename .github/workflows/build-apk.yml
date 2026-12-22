@@ -24,6 +24,19 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      # Khóa ký cố định để bản mới cài đè được, không mất dữ liệu và liên kết
+      - name: Fixed signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.TGY_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            echo "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+            echo "Using fixed signing key"
+          else
+            echo "::warning::TGY_KEYSTORE_B64 not set, APK uses a temporary key"
+          fi
+
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 

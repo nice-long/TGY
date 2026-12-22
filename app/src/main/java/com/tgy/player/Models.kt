@@ -49,6 +49,8 @@ data class ExtractedStream(
     val subtitles: List<SubtitleOption> = emptyList(),
     val chapters: List<VideoChapter> = emptyList(),
     val qualityOptions: List<VideoQualityOption> = emptyList(),
+    val hdVideoUrl: String = "",
+    val hdAudioUrl: String = "",
     val isLive: Boolean = false,
     val viewCount: Long = -1L,
     val likeCount: Long = -1L,
