@@ -83,23 +83,53 @@ object YouTubeExtractor {
                 .maxByOrNull { it.averageBitrate }
 
             val qualityOptions = mutableListOf<VideoQualityOption>()
-            val seenHeights = HashSet<String>()
-            info.videoStreams
-                .filter { !it.content.isNullOrBlank() }
+            val seenQualityKeys = HashSet<String>()
+
+            fun formatHeightLabel(h: Int, fps: Int): String {
+                val base = when {
+                    h >= 2160 -> "2160p (4K)"
+                    h >= 1440 -> "1440p (2K)"
+                    h > 0 -> "${h}p"
+                    else -> "VID"
+                }
+                return if (fps >= 50 && h >= 720) "${base}60" else base
+            }
+
+            // Gộp cả muxed và videoOnly (chỉ dùng videoOnly khi có HLS để luôn có tiếng qua adaptive track)
+            val candidateStreams = if (hls != null) {
+                info.videoStreams + info.videoOnlyStreams
+            } else {
+                info.videoStreams
+            }
+
+            candidateStreams
+                .filter { !it.content.isNullOrBlank() && it.height > 0 }
                 .sortedWith(
-                    compareByDescending<org.schabi.newpipe.extractor.stream.VideoStream> { it.height }
+                    compareBy<org.schabi.newpipe.extractor.stream.VideoStream> { it.height }
+                        .thenBy { if (it.fps >= 50) 1 else 0 }
                         .thenByDescending { it.format?.suffix.equals("mp4", true) }
                 )
                 .forEach { vs ->
-                    val ext = vs.format?.suffix?.uppercase() ?: "VID"
-                    val key = "${vs.height}-$ext"
-                    if (seenHeights.add(key)) {
-                        val hLabel = if (vs.height > 0) "${vs.height}p ($ext)" else ext
-                        qualityOptions.add(VideoQualityOption(hLabel, vs.content, isHls = false, height = vs.height))
+                    val fpsBucket = if (vs.fps >= 50 && vs.height >= 720) 60 else 30
+                    val key = "${vs.height}-$fpsBucket"
+                    if (seenQualityKeys.add(key)) {
+                        val label = formatHeightLabel(vs.height, vs.fps)
+                        // Nếu có HLS: dùng HLS + khóa độ phân giải max ở ExoPlayer để luôn có âm thanh đầy đủ (720p60/1080p/2K/4K)
+                        val isAdaptive = hls != null && info.videoStreams.none { it.content == vs.content }
+                        val optUrl = if (isAdaptive) hls!! else vs.content
+                        qualityOptions.add(
+                            VideoQualityOption(
+                                label = label,
+                                url = optUrl,
+                                isHls = isAdaptive,
+                                height = vs.height
+                            )
+                        )
                     }
                 }
+
             if (hls != null) {
-                qualityOptions.add(VideoQualityOption("Tự động (HLS)", hls, isHls = true, height = 0))
+                qualityOptions.add(VideoQualityOption("Tự động", hls, isHls = true, height = 0))
             }
             if (audioOnly != null && qualityOptions.isEmpty()) {
                 qualityOptions.add(VideoQualityOption("Audio ${audioOnly.averageBitrate}kbps", audioOnly.content, isHls = false, height = 0))

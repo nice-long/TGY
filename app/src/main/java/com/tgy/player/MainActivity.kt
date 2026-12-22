@@ -115,6 +115,7 @@ class MainActivity : AppCompatActivity() {
     private var shortsPageIndex = 0
     private val shortsStreamCache = LinkedHashMap<String, String>()
     private var fsRelatedOpen = false
+    private var miniPlayerDismissed = false
     private var lastLibSubKey = LocalLibrary.KEY_LIKED
     private var localMusicCache: List<VideoCard> = emptyList()
 
@@ -237,6 +238,7 @@ class MainActivity : AppCompatActivity() {
                 Player.STATE_READY -> {
                     binding.tvErrorBanner.visibility = View.GONE
                     val title = controller?.mediaMetadata?.title?.toString()
+                    updateMiniPlayerUi()
                     if (!title.isNullOrBlank()) {
                         binding.tvStatus.text = title
                         binding.tvStatus.visibility = View.GONE
@@ -302,6 +304,7 @@ class MainActivity : AppCompatActivity() {
         setupFullscreenButton()
         setupLibraryControls()
         setupShorts()
+        setupMiniPlayerAndScrubPreview()
         setupRelatedPaging()
         setupBackNavigation()
         applyNormalPlayerHeight()
@@ -1159,6 +1162,7 @@ class MainActivity : AppCompatActivity() {
         styleNav(tab == TAB_SHORTS, binding.pillShorts, binding.ivNavShorts, binding.tvNavShorts)
         styleNav(tab == TAB_PLAYER, binding.pillPlayer, binding.ivNavPlayer, binding.tvNavPlayer)
         styleNav(tab == TAB_LIBRARY, binding.pillLibrary, binding.ivNavLibrary, binding.tvNavLibrary)
+        updateMiniPlayerUi()
     }
 
     private fun setSearchTextSilently(text: String) {
@@ -2377,6 +2381,16 @@ class MainActivity : AppCompatActivity() {
                     val item = buildMediaItemForStream(updated, selectedSubtitle)
                     activeController.setMediaItem(item, pos)
                     applyTrackPreferences(activeController)
+                    if (chosen.isHls) {
+                        val tp = activeController.trackSelectionParameters.buildUpon()
+                        if (chosen.height > 0) {
+                            tp.setMaxVideoSize(Int.MAX_VALUE, chosen.height)
+                            tp.setMinVideoSize(0, 0)
+                        } else {
+                            tp.clearVideoSizeConstraints()
+                        }
+                        activeController.trackSelectionParameters = tp.build()
+                    }
                     activeController.prepare()
                     activeController.playWhenReady = shouldPlay
                     applySpeedAndPitch()
@@ -2970,6 +2984,7 @@ class MainActivity : AppCompatActivity() {
         binding.videoTransitionOverlay.alpha = 1f
         binding.videoTransitionOverlay.visibility = View.VISIBLE
 
+        miniPlayerDismissed = false
         activeVideoUrl = normalizedUrl
         activeVideoTitle = titleHint.ifBlank { "Đang tải..." }
         activeVideoStartedAtMs = 0L
@@ -3498,6 +3513,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun playShortAt(position: Int) {
         val card = shortsAdapter.getItem(position) ?: return
         val pv = shortsPlayerView ?: return
@@ -3596,6 +3612,109 @@ class MainActivity : AppCompatActivity() {
         binding.playerView.findViewById<TextView>(R.id.btnFsPitch)?.apply {
             text = if (syncPitch) "Pitch ON" else "Pitch"
             setBackgroundResource(if (syncPitch) R.drawable.bg_btn_glass_active else R.drawable.bg_btn_glass)
+        }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun setupMiniPlayerAndScrubPreview() {
+        binding.miniPlayerBar.setOnClickListener {
+            if (!activeVideoUrl.isNullOrBlank()) {
+                switchTab(TAB_PLAYER)
+                updateBackButtonsVisibility()
+            }
+        }
+        binding.btnMiniPlayPause.setOnClickListener {
+            controller?.let { c ->
+                if (c.isPlaying) c.pause() else c.play()
+                updateMiniPlayerUi()
+            }
+        }
+        binding.btnMiniClose.setOnClickListener {
+            miniPlayerDismissed = true
+            controller?.pause()
+            binding.miniPlayerBar.visibility = View.GONE
+        }
+
+        val timeBar = binding.playerView.findViewById<ZigzagTimeBar>(R.id.exo_progress)
+        val previewCard = binding.playerView.findViewById<View>(R.id.scrubPreviewCard)
+        val previewThumb = binding.playerView.findViewById<android.widget.ImageView>(R.id.ivScrubPreviewThumb)
+        val previewTime = binding.playerView.findViewById<TextView>(R.id.tvScrubPreviewTime)
+
+        timeBar?.onScrubPreviewChanged = { scrubbing, posMs, frac ->
+            if (previewCard != null) {
+                if (scrubbing) {
+                    previewCard.visibility = View.VISIBLE
+                    val totalSec = (posMs / 1000L).coerceAtLeast(0L)
+                    val hh = totalSec / 3600L
+                    val mm = (totalSec % 3600L) / 60L
+                    val ss = totalSec % 60L
+                    previewTime?.text = if (hh > 0L) {
+                        String.format(java.util.Locale.US, "%d:%02d:%02d", hh, mm, ss)
+                    } else {
+                        String.format(java.util.Locale.US, "%d:%02d", mm, ss)
+                    }
+                    val thumbUrl = currentStream?.thumbnailUrl.orEmpty()
+                    if (thumbUrl.isNotBlank() && previewThumb != null && previewThumb.tag != thumbUrl) {
+                        previewThumb.tag = thumbUrl
+                        val cached = Images.cache.get(thumbUrl)
+                        if (cached != null) {
+                            previewThumb.setImageBitmap(cached)
+                        } else {
+                            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val bmp = runCatching { Images.download(thumbUrl, 320) }.getOrNull()
+                                if (bmp != null) {
+                                    Images.cache.put(thumbUrl, bmp)
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                        if (previewThumb.tag == thumbUrl) previewThumb.setImageBitmap(bmp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val parentW = (previewCard.parent as? View)?.width ?: 0
+                    val cardW = previewCard.width.takeIf { it > 0 } ?: 160
+                    if (parentW > cardW) {
+                        val maxShift = (parentW - cardW - 24).coerceAtLeast(0).toFloat()
+                        previewCard.translationX = (frac * maxShift).coerceIn(0f, maxShift)
+                    }
+                } else {
+                    previewCard.visibility = View.GONE
+                }
+            }
+        }
+    }
+
+    private fun updateMiniPlayerUi() {
+        val showOnTab = (currentTab == TAB_HOME || currentTab == TAB_LIBRARY)
+        val hasVideo = !activeVideoUrl.isNullOrBlank() && controller != null
+        if (!showOnTab || !hasVideo || miniPlayerDismissed) {
+            binding.miniPlayerBar.visibility = View.GONE
+            return
+        }
+        binding.miniPlayerBar.visibility = View.VISIBLE
+        binding.tvMiniTitle.text = activeVideoTitle.ifBlank { "Đang phát" }
+        binding.tvMiniChannel.text = currentStream?.channel?.ifBlank { "Đang phát nền" } ?: "Music Local"
+        val playing = controller?.isPlaying == true
+        binding.btnMiniPlayPause.setImageResource(
+            if (playing) R.drawable.ic_pause_big else R.drawable.ic_play_circle
+        )
+        val thumbUrl = currentStream?.thumbnailUrl.orEmpty()
+        if (thumbUrl.isNotBlank() && binding.ivMiniThumb.tag != thumbUrl) {
+            binding.ivMiniThumb.tag = thumbUrl
+            val cached = Images.cache.get(thumbUrl)
+            if (cached != null) {
+                binding.ivMiniThumb.setImageBitmap(cached)
+            } else {
+                lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val bmp = runCatching { Images.download(thumbUrl, 240) }.getOrNull()
+                    if (bmp != null) {
+                        Images.cache.put(thumbUrl, bmp)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            if (binding.ivMiniThumb.tag == thumbUrl) binding.ivMiniThumb.setImageBitmap(bmp)
+                        }
+                    }
+                }
+            }
         }
     }
 }

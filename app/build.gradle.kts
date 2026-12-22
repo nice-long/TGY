@@ -11,8 +11,8 @@ android {
         applicationId = "com.luna.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "2.15.1"
+        versionCode = 29
+        versionName = "2.17.1"
     }
 
     buildTypes {

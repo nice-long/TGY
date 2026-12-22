@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 /** Tải trước phần đầu Shorts vào bộ nhớ đệm 100MB. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 object ShortsCache {
     private var cache: SimpleCache? = null
 
