@@ -1525,6 +1525,7 @@
                         android:contentDescription="Xóa lịch sử" />
 
                     <TextView
+                        android:id="@+id/tvClearHistoryAction"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="4dp"
