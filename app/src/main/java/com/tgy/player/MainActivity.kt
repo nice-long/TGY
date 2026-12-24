@@ -159,7 +159,8 @@ class MainActivity : AppCompatActivity() {
     private var homeLoadJob: Job? = null
     private var homeCategory = CAT_ALL
     private var homeDirty = false
-    private var decodeRetryUrl: String? = null
+    private val playbackRefreshCounts = mutableMapOf<String, Int>()
+    private val shortsPlaybackRetryCounts = mutableMapOf<String, Int>()
     private var pendingStartMs = 0L
     private var tvVideoStats: TextView? = null
     private val categoryChips = mutableListOf<TextView>()
@@ -212,18 +213,7 @@ class MainActivity : AppCompatActivity() {
 
     private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
-            // Bộ giải mã đôi khi lỗi ở video đầu tiên: tự chuẩn bị lại 1 lần cho mỗi video
-            val decodeError = error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
-                error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
-            val active = controller
-            if (decodeError && active != null && decodeRetryUrl != activeVideoUrl) {
-                decodeRetryUrl = activeVideoUrl
-                active.prepare()
-                active.play()
-                return
-            }
-            binding.tvErrorBanner.text = "Lỗi phát [${error.errorCodeName}]: ${error.message ?: "Không rõ lỗi"}"
-            binding.tvErrorBanner.visibility = View.VISIBLE
+            retryPlaybackWithFreshStream(error)
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -236,6 +226,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 Player.STATE_READY -> {
                     binding.tvErrorBanner.visibility = View.GONE
+                    val sourceUrl = currentStream?.sourceUrl ?: activeVideoUrl
+                    sourceUrl?.let {
+                        playbackRefreshCounts.remove(YouTubeUrlUtils.dedupKey(it))
+                    }
                     val title = controller?.mediaMetadata?.title?.toString()
                     if (!title.isNullOrBlank()) {
                         binding.tvStatus.text = title
@@ -2972,6 +2966,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadAndPlay(url: String, pushHistory: Boolean, titleHint: String = "") {
+        val normalizedKey = YouTubeUrlUtils.dedupKey(url)
+        playbackRefreshCounts.remove(normalizedKey)
         if (url.startsWith("content://") || url.startsWith("file://")) {
             val mediaItem = MediaItem.Builder()
                 .setUri(Uri.parse(url))
@@ -3165,6 +3161,58 @@ class MainActivity : AppCompatActivity() {
         } finally {
             // Giữ thêm vài giây để trình phát kịp bắt đầu tải
             wakeLock.acquire(10_000L)
+        }
+    }
+
+    private fun retryPlaybackWithFreshStream(error: PlaybackException) {
+        val active = controller ?: run {
+            binding.tvErrorBanner.text = "Lỗi phát [${error.errorCodeName}]: ${error.message ?: "Không rõ lỗi"}"
+            binding.tvErrorBanner.visibility = View.VISIBLE
+            return
+        }
+        val sourceUrl = currentStream?.sourceUrl
+            ?: activeVideoUrl?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        if (sourceUrl.isNullOrBlank()) {
+            binding.tvErrorBanner.text = "Lỗi phát [${error.errorCodeName}]: ${error.message ?: "Không rõ lỗi"}"
+            binding.tvErrorBanner.visibility = View.VISIBLE
+            return
+        }
+
+        val key = YouTubeUrlUtils.dedupKey(sourceUrl)
+        val retryCount = playbackRefreshCounts[key] ?: 0
+        if (retryCount >= 2) {
+            binding.tvErrorBanner.text = "Không phát lại được sau 2 lần thử [${error.errorCodeName}]"
+            binding.tvErrorBanner.visibility = View.VISIBLE
+            return
+        }
+        playbackRefreshCounts[key] = retryCount + 1
+
+        val resumeMs = active.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = active.playWhenReady
+        showNotice("Link phát đã hết hạn, đang lấy link mới...")
+
+        lifecycleScope.launch {
+            val result = extractWithRetry(sourceUrl)
+            result.onSuccess { fresh ->
+                val stillActive = YouTubeUrlUtils.dedupKey(activeVideoUrl.orEmpty()) ==
+                    YouTubeUrlUtils.dedupKey(sourceUrl)
+                if (!stillActive) return@onSuccess
+
+                currentStream = fresh
+                activeVideoUrl = fresh.sourceUrl
+                activeVideoTitle = fresh.title
+                val item = buildMediaItemForStream(fresh, selectedSubtitle)
+                val targetMs = if (fresh.isLive) 0L else resumeMs
+                active.setMediaItem(item, targetMs)
+                active.repeatMode = if (repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                applyTrackPreferences(active)
+                active.prepare()
+                active.playWhenReady = shouldPlay
+                applySpeedAndPitch()
+            }.onFailure {
+                binding.tvErrorBanner.text = "Không lấy được link mới sau ${retryCount + 1} lần thử"
+                binding.tvErrorBanner.visibility = View.VISIBLE
+            }
         }
     }
 
@@ -3375,12 +3423,27 @@ class MainActivity : AppCompatActivity() {
             repeatMode = Player.REPEAT_MODE_ONE
             volume = 1f
             addListener(object : Player.Listener {
-                private var retried = ""
                 override fun onPlayerError(error: PlaybackException) {
                     val pos = binding.vpShorts.currentItem
                     val key = YouTubeUrlUtils.dedupKey(shortsAdapter.getItem(pos)?.url ?: return)
+                    val retryCount = shortsPlaybackRetryCounts[key] ?: 0
+                    if (retryCount >= 2) {
+                        showNotice("Không phát lại được Short sau 2 lần thử")
+                        return
+                    }
+                    shortsPlaybackRetryCounts[key] = retryCount + 1
+                    val resumeMs = shortsPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
                     shortsStreamCache.remove(key)
-                    if (retried != key) { retried = key; playShortAt(pos) }
+                    shortsInFlight.remove(key)
+                    playShortAt(pos, resumeMs)
+                }
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY) {
+                        val pos = binding.vpShorts.currentItem
+                        shortsAdapter.getItem(pos)?.url?.let {
+                            shortsPlaybackRetryCounts.remove(YouTubeUrlUtils.dedupKey(it))
+                        }
+                    }
                 }
             })
         }
@@ -3534,7 +3597,7 @@ class MainActivity : AppCompatActivity() {
         val key = YouTubeUrlUtils.dedupKey(url)
         return shortsInFlight.getOrPut(key) {
             lifecycleScope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                val best = YouTubeExtractor.extract(url).getOrNull()?.let { pickBestShortUrl(it) }.orEmpty()
+                val best = extractWithRetry(url).getOrNull()?.let { pickBestShortUrl(it) }.orEmpty()
                 if (best.isNotBlank()) shortsStreamCache[key] = best
                 if (shortsStreamCache.size > 30) shortsStreamCache.remove(shortsStreamCache.keys.first())
                 shortsInFlight.remove(key)
@@ -3606,10 +3669,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun playShortAt(position: Int) {
+    private fun playShortAt(position: Int, resumeMs: Long = 0L) {
         val card = shortsAdapter.getItem(position) ?: return
         val pv = shortsPlayerView ?: return
         val sp = shortsPlayer ?: return
+        val key = YouTubeUrlUtils.dedupKey(card.url)
+        if (resumeMs <= 0L) shortsPlaybackRetryCounts.remove(key)
 
         shortsExtractJob?.cancel()
         sp.stop()
@@ -3628,7 +3693,6 @@ class MainActivity : AppCompatActivity() {
             holder.ivThumb.visibility = View.VISIBLE
         }
 
-        val key = YouTubeUrlUtils.dedupKey(card.url)
         shortsExtractJob = lifecycleScope.launch {
             val url = shortsStreamCache[key] ?: resolveShort(card.url).await()
             if (currentTab != TAB_SHORTS || binding.vpShorts.currentItem != position) return@launch
@@ -3640,6 +3704,7 @@ class MainActivity : AppCompatActivity() {
             sp.setMediaSource(ShortsCache.source(applicationContext, url))
             sp.volume = if (shortsMuted) 0f else 1f
             sp.prepare()
+            if (resumeMs > 0L) sp.seekTo(resumeMs)
             sp.play()
             shortsAdapter.getHolder(position)?.let { h ->
                 h.pbLoading.visibility = View.GONE
