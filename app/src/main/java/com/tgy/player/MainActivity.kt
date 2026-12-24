@@ -437,7 +437,7 @@ class MainActivity : AppCompatActivity() {
             binding.libraryHeader.setPadding(
                 libHdrBaseLeft, libHdrBaseTop + bars.top, libHdrBaseRight, libHdrBaseBottom
             )
-            binding.shortsTopBar.setPadding(binding.shortsTopBar.paddingLeft, shortsTopBaseTop + statusBar.top, binding.shortsTopBar.paddingRight, binding.shortsTopBar.paddingBottom)
+            binding.shortsTopBar.setPadding(binding.shortsTopBar.paddingLeft, shortsTopBaseTop + bars.top, binding.shortsTopBar.paddingRight, binding.shortsTopBar.paddingBottom)
             binding.playerTopBar.setPadding(
                 playerTopBaseLeft, playerTopBaseTop + bars.top, playerTopBaseRight, playerTopBaseBottom
             )
