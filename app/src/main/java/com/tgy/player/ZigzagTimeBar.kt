@@ -34,7 +34,6 @@ class ZigzagTimeBar @JvmOverloads constructor(
     private var scrubPosition: Long = 0L
     private var isScrubbing: Boolean = false
     private var keyTimeIncrement: Long = 10_000L
-    var onScrubPreviewChanged: ((isScrubbing: Boolean, positionMs: Long, fraction: Float) -> Unit)? = null
 
     private val density = resources.displayMetrics.density
     private val amplitude = 4.5f * density
@@ -63,14 +62,6 @@ class ZigzagTimeBar @JvmOverloads constructor(
         strokeJoin = Paint.Join.MITER
         strokeCap = Paint.Cap.SQUARE
         color = Color.parseColor("#3DFF3B9A")
-    }
-
-    private val scrubPreviewPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 3.2f * density
-        strokeJoin = Paint.Join.MITER
-        strokeCap = Paint.Cap.SQUARE
-        color = Color.parseColor("#CCFF9BD2")
     }
 
     private val playedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -125,12 +116,11 @@ class ZigzagTimeBar @JvmOverloads constructor(
 
         val cy = height / 2f
         val dur = if (duration > 0L) duration.toFloat() else 1f
-        val curFrac = if (duration > 0L) (position.toFloat() / dur).coerceIn(0f, 1f) else 0f
-        val scrubFrac = if (duration > 0L) (scrubPosition.toFloat() / dur).coerceIn(0f, 1f) else 0f
+        val activePos = if (isScrubbing) scrubPosition else position
+        val playedFrac = if (duration > 0L) (activePos.toFloat() / dur).coerceIn(0f, 1f) else 0f
         val bufferedFrac = if (duration > 0L) (bufferedPosition.toFloat() / dur).coerceIn(0f, 1f) else 0f
 
-        val curX = left + barWidth * curFrac
-        val playedX = if (isScrubbing) left + barWidth * scrubFrac else curX
+        val playedX = left + barWidth * playedFrac
         val bufferedX = left + barWidth * bufferedFrac
 
         // Full background zigzag
@@ -145,22 +135,12 @@ class ZigzagTimeBar @JvmOverloads constructor(
             canvas.restore()
         }
 
-        // Played neon zigzag with soft outer glow (up to current playback position)
-        if (curX > left) {
+        // Played neon zigzag with soft outer glow
+        if (playedX > left) {
             canvas.save()
-            canvas.clipRect(left - 2f, 0f, curX, height.toFloat())
+            canvas.clipRect(left - 2f, 0f, playedX, height.toFloat())
             canvas.drawPath(zigzagPath, playedGlowPaint)
             canvas.drawPath(zigzagPath, playedPaint)
-            canvas.restore()
-        }
-
-        // Light-pink preview segment between current playback position and scrub position
-        if (isScrubbing && kotlin.math.abs(playedX - curX) > 1f) {
-            val sLeft = min(curX, playedX)
-            val sRight = max(curX, playedX)
-            canvas.save()
-            canvas.clipRect(sLeft - 1f, 0f, sRight + 1f, height.toFloat())
-            canvas.drawPath(zigzagPath, scrubPreviewPaint)
             canvas.restore()
         }
 
@@ -190,7 +170,6 @@ class ZigzagTimeBar @JvmOverloads constructor(
                 isScrubbing = true
                 scrubPosition = pos
                 listeners.forEach { it.onScrubStart(this, scrubPosition) }
-                onScrubPreviewChanged?.invoke(true, scrubPosition, frac)
                 invalidate()
                 return true
             }
@@ -198,7 +177,6 @@ class ZigzagTimeBar @JvmOverloads constructor(
                 if (isScrubbing) {
                     scrubPosition = pos
                     listeners.forEach { it.onScrubMove(this, scrubPosition) }
-                    onScrubPreviewChanged?.invoke(true, scrubPosition, frac)
                     invalidate()
                 }
                 return true
@@ -209,7 +187,6 @@ class ZigzagTimeBar @JvmOverloads constructor(
                     val canceled = event.actionMasked == MotionEvent.ACTION_CANCEL
                     scrubPosition = pos
                     listeners.forEach { it.onScrubStop(this, scrubPosition, canceled) }
-                    onScrubPreviewChanged?.invoke(false, scrubPosition, frac)
                     invalidate()
                 }
                 return true

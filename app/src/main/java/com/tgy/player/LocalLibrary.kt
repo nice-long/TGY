@@ -16,7 +16,6 @@ class LocalLibrary(context: Context) {
         const val KEY_PLAYLISTS = "playlists"
         const val KEY_LOCAL_MUSIC = "local_music"
         private const val KEY_PLAYLIST_MAP = "playlist_map_json"
-        private const val KEY_HIDDEN_LOCAL = "hidden_local_urls"
 
         private const val KEY_COOLDOWN_MAP = "watched_cooldown_map"
         private const val KEY_EARLY_SKIP_MAP = "early_skip_map"
@@ -385,53 +384,5 @@ class LocalLibrary(context: Context) {
         }
         obj.put(name, newArr)
         prefs.edit().putString(KEY_PLAYLIST_MAP, obj.toString()).apply()
-    }
-
-    fun removeFromKey(key: String, url: String) {
-        val targetKey = YouTubeUrlUtils.dedupKey(url)
-        val list = getList(key)
-        list.removeAll { YouTubeUrlUtils.dedupKey(it.url) == targetKey }
-        saveList(key, list)
-    }
-
-    fun getHiddenLocalUrls(): Set<String> {
-        val raw = prefs.getString(KEY_HIDDEN_LOCAL, "[]") ?: "[]"
-        val arr = runCatching { JSONArray(raw) }.getOrElse { JSONArray() }
-        val out = HashSet<String>()
-        for (i in 0 until arr.length()) {
-            val s = arr.optString(i, "")
-            if (s.isNotBlank()) out.add(s)
-        }
-        return out
-    }
-
-    fun hideLocalMusic(url: String) {
-        if (url.isBlank()) return
-        val set = getHiddenLocalUrls().toMutableSet()
-        set.add(url)
-        val arr = JSONArray()
-        set.forEach { arr.put(it) }
-        prefs.edit().putString(KEY_HIDDEN_LOCAL, arr.toString()).apply()
-    }
-
-    fun removeFromPlaylist(name: String, url: String) {
-        val obj = runCatching { JSONObject(prefs.getString(KEY_PLAYLIST_MAP, "{}") ?: "{}") }.getOrElse { JSONObject() }
-        val arr = obj.optJSONArray(name) ?: return
-        val targetKey = YouTubeUrlUtils.dedupKey(url)
-        val newArr = JSONArray()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            if (YouTubeUrlUtils.dedupKey(o.optString("url", "")) != targetKey) newArr.put(o)
-        }
-        obj.put(name, newArr)
-        prefs.edit().putString(KEY_PLAYLIST_MAP, obj.toString()).apply()
-    }
-
-    fun deletePlaylist(name: String) {
-        val obj = runCatching { JSONObject(prefs.getString(KEY_PLAYLIST_MAP, "{}") ?: "{}") }.getOrElse { JSONObject() }
-        if (obj.has(name)) {
-            obj.remove(name)
-            prefs.edit().putString(KEY_PLAYLIST_MAP, obj.toString()).apply()
-        }
     }
 }

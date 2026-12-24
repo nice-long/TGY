@@ -27,6 +27,7 @@ class VideoAdapter(
 
     companion object {
         var onChannelClick: ((VideoCard) -> Unit)? = null
+        var onMoreClick: ((View, VideoCard) -> Unit)? = null
 
         fun formatCount(n: Long): String {
             fun short(d: Double, unit: String) =
@@ -86,6 +87,19 @@ class VideoAdapter(
         (thumb.parent as android.widget.FrameLayout).addView(
             bar, android.widget.FrameLayout.LayoutParams(-1, height, android.view.Gravity.BOTTOM)
         )
+        val dp = parent.resources.displayMetrics.density
+        val more = TextView(parent.context).apply {
+            tag = "more"
+            text = "⋮"
+            textSize = 20f
+            gravity = android.view.Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setShadowLayer(6f, 0f, 0f, Color.BLACK)
+            contentDescription = "Tuỳ chọn video"
+        }
+        (thumb.parent as android.widget.FrameLayout).addView(
+            more, android.widget.FrameLayout.LayoutParams((36 * dp).toInt(), (36 * dp).toInt(), android.view.Gravity.TOP or android.view.Gravity.END)
+        )
         return VH(view)
     }
 
@@ -94,6 +108,7 @@ class VideoAdapter(
     override fun onBindViewHolder(holder: VH, position: Int) {
         val item = items[position]
         holder.tvTitle.text = item.title
+        holder.itemView.findViewWithTag<View>("more").setOnClickListener { onMoreClick?.invoke(it, item) }
         holder.tvMeta.text = listOfNotNull(
             item.channel.ifBlank { "YouTube" },
             if (item.viewCount >= 0) "${formatCount(item.viewCount)} lượt xem" else null,

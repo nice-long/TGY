@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit
 class TgyApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        CrashLog.install(this)
         NewPipe.init(OkHttpDownloader(), Localization("vi", "VN"))
     }
 }

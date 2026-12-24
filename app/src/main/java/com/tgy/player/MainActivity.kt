@@ -6,13 +6,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.ActivityCompat
 import android.app.PictureInPictureParams
-import android.app.PendingIntent
-import android.app.RemoteAction
-import android.content.BroadcastReceiver
-import android.content.IntentFilter
-import android.graphics.drawable.Icon
-import android.view.WindowManager
-import androidx.media3.exoplayer.DefaultLoadControl
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -122,7 +115,6 @@ class MainActivity : AppCompatActivity() {
     private var shortsPageIndex = 0
     private val shortsStreamCache = LinkedHashMap<String, String>()
     private var fsRelatedOpen = false
-    private var miniPlayerDismissed = false
     private var lastLibSubKey = LocalLibrary.KEY_LIKED
     private var localMusicCache: List<VideoCard> = emptyList()
 
@@ -218,87 +210,7 @@ class MainActivity : AppCompatActivity() {
         "electronic energy mix"
     )
 
-    private val pipActionReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            val c = controller ?: return
-            when (intent?.action) {
-                ACTION_PIP_REW10 -> c.seekTo((c.currentPosition - 10_000L).coerceAtLeast(0L))
-                ACTION_PIP_PLAY_PAUSE -> if (c.isPlaying) c.pause() else c.play()
-                ACTION_PIP_FF10 -> {
-                    val d = c.duration
-                    val next = c.currentPosition + 10_000L
-                    c.seekTo(if (d > 0L) next.coerceAtMost(d) else next)
-                }
-            }
-            if (isInPictureInPictureMode) {
-                runCatching { setPictureInPictureParams(buildPipParams()) }
-            }
-        }
-    }
-
-    private fun updateKeepScreenOn() {
-        val mainPlaying = controller?.isPlaying == true && !isAudioOnly &&
-            (currentTab == TAB_PLAYER || isInPictureInPictureMode)
-        val shortPlaying = shortsPlayer?.isPlaying == true && currentTab == TAB_SHORTS
-        if (mainPlaying || shortPlaying) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-    }
-
-    private fun buildPipParams(): PictureInPictureParams {
-        val isPlaying = controller?.isPlaying == true
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-
-        fun pi(action: String, reqCode: Int): PendingIntent {
-            val intent = Intent(action).setPackage(packageName)
-            return PendingIntent.getBroadcast(this, reqCode, intent, flags)
-        }
-
-        val actions = listOf(
-            RemoteAction(
-                Icon.createWithResource(this, R.drawable.ic_pip_rew10),
-                "Lùi 10s",
-                "Tua lùi 10 giây",
-                pi(ACTION_PIP_REW10, 101)
-            ),
-            RemoteAction(
-                Icon.createWithResource(this, if (isPlaying) R.drawable.ic_pip_pause else R.drawable.ic_pip_play),
-                if (isPlaying) "Tạm dừng" else "Phát",
-                if (isPlaying) "Tạm dừng video" else "Phát video",
-                pi(ACTION_PIP_PLAY_PAUSE, 102)
-            ),
-            RemoteAction(
-                Icon.createWithResource(this, R.drawable.ic_pip_ff10),
-                "Tới 10s",
-                "Tua tới 10 giây",
-                pi(ACTION_PIP_FF10, 103)
-            )
-        )
-
-        return PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(16, 9))
-            .setActions(actions)
-            .build()
-    }
-
-    private var pipReceiverRegistered = false
-    private var activePlaylistName: String? = null
-    private var currentShortPos: Int = -1
-    private var currentShortFallbackUrl: String = ""
-    private var shortTriedFallback: Boolean = false
-    private var shortPrefetchedForPos: Int = -1
-
     private val playerListener = object : Player.Listener {
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            updateKeepScreenOn()
-            updateMiniPlayerUi()
-            if (isInPictureInPictureMode) {
-                runCatching { setPictureInPictureParams(buildPipParams()) }
-            }
-        }
-
         override fun onPlayerError(error: PlaybackException) {
             // Bộ giải mã đôi khi lỗi ở video đầu tiên: tự chuẩn bị lại 1 lần cho mỗi video
             val decodeError = error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
@@ -325,10 +237,9 @@ class MainActivity : AppCompatActivity() {
                 Player.STATE_READY -> {
                     binding.tvErrorBanner.visibility = View.GONE
                     val title = controller?.mediaMetadata?.title?.toString()
-                    updateMiniPlayerUi()
                     if (!title.isNullOrBlank()) {
                         binding.tvStatus.text = title
-                        binding.tvStatus.visibility = View.VISIBLE
+                        binding.tvStatus.visibility = View.GONE
                         binding.tvPlayerTopTitle.text = title
                     }
                 }
@@ -353,17 +264,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val pipFilter = IntentFilter().apply {
-            addAction(ACTION_PIP_REW10)
-            addAction(ACTION_PIP_PLAY_PAUSE)
-            addAction(ACTION_PIP_FF10)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(pipActionReceiver, pipFilter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(pipActionReceiver, pipFilter)
-        }
-        pipReceiverRegistered = true
         PlaybackService.onSkipNext = { playNextRelatedVideo() }
         PlaybackService.onSkipPrevious = { playPreviousVideo() }
         enableEdgeToEdge(
@@ -402,8 +302,8 @@ class MainActivity : AppCompatActivity() {
         setupFullscreenButton()
         setupLibraryControls()
         setupShorts()
-        setupMiniPlayerAndScrubPreview()
         setupRelatedPaging()
+        applyOrientationUi()
         setupBackNavigation()
         applyNormalPlayerHeight()
         updateBackButtonsVisibility()
@@ -412,6 +312,7 @@ class MainActivity : AppCompatActivity() {
         if (accountSync.isLinked()) scheduleCloudSync(delayMs = 800L, silent = true)
         loadTrending(isRefresh = false)
         handleIncomingShare(intent)
+        CrashLog.showLast(this)
 
         if (savedInstanceState == null && !hasShownLaunchSplash) {
             hasShownLaunchSplash = true
@@ -424,6 +325,7 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         isInBackground = false
+        shortsPlayer?.let { if (it.mediaItemCount > 0 && it.playbackState == Player.STATE_IDLE) it.prepare() }
         controller?.let { applyTrackPreferences(it) }
         val existing = controller
         if (existing != null && existing.isConnected) {
@@ -467,6 +369,7 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
         // Chỉ gỡ khung hình; vẫn giữ controller để hết bài là tự qua bài khi chạy nền
         endHoldSpeed()
+        shortsPlayer?.let { it.playWhenReady = false; it.stop() }
         binding.playerView.player = null
         isInBackground = true
         controller?.let { applyTrackPreferences(it) }
@@ -534,7 +437,7 @@ class MainActivity : AppCompatActivity() {
             binding.libraryHeader.setPadding(
                 libHdrBaseLeft, libHdrBaseTop + bars.top, libHdrBaseRight, libHdrBaseBottom
             )
-            binding.shortsTopBar.setPadding(binding.shortsTopBar.paddingLeft, shortsTopBaseTop + bars.top, binding.shortsTopBar.paddingRight, binding.shortsTopBar.paddingBottom)
+            binding.shortsTopBar.setPadding(binding.shortsTopBar.paddingLeft, shortsTopBaseTop + statusBar.top, binding.shortsTopBar.paddingRight, binding.shortsTopBar.paddingBottom)
             binding.playerTopBar.setPadding(
                 playerTopBaseLeft, playerTopBaseTop + bars.top, playerTopBaseRight, playerTopBaseBottom
             )
@@ -934,58 +837,62 @@ class MainActivity : AppCompatActivity() {
             .distinctBy { YouTubeUrlUtils.dedupKey(it.url) }
     }
 
+    private fun showVideoMenu(anchor: View, item: VideoCard) {
+        val menu = android.widget.PopupMenu(this, anchor)
+        listOf("Lưu vào playlist", "Chia sẻ", "Sao chép liên kết").forEachIndexed { i, t -> menu.menu.add(0, i, i, t) }
+        menu.setOnMenuItemClickListener {
+            when (it.itemId) {
+                0 -> pickPlaylist(item)
+                1 -> startActivity(Intent.createChooser(
+                    Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, item.url), "Chia sẻ"))
+                else -> {
+                    getSystemService(android.content.ClipboardManager::class.java)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("link", item.url))
+                    showNotice("Đã sao chép liên kết")
+                }
+            }
+            true
+        }
+        menu.show()
+    }
+
+    private fun pickPlaylist(item: VideoCard) {
+        val names = library.getPlaylistNames()
+        AlertDialog.Builder(this)
+            .setTitle("Lưu vào playlist")
+            .setItems((names + "+ Tạo playlist mới").toTypedArray()) { _, i ->
+                if (i < names.size) saveToPlaylist(names[i], item) else {
+                    val input = EditText(this).apply { hint = "Tên playlist" }
+                    AlertDialog.Builder(this).setTitle("Playlist mới").setView(input)
+                        .setPositiveButton("Lưu") { _, _ ->
+                            val name = input.text.toString().trim()
+                            if (name.isNotEmpty()) {
+                                library.createPlaylist(name)
+                                saveToPlaylist(name, item)
+                            }
+                        }
+                        .setNegativeButton("Hủy", null).show()
+                }
+            }.show()
+    }
+
+    private fun saveToPlaylist(name: String, item: VideoCard) {
+        library.addToPlaylist(name, item)
+        scheduleCloudSync()
+        showNotice("Đã lưu vào $name")
+    }
+
     private fun setupLists() {
+        VideoAdapter.onMoreClick = { v, item -> showVideoMenu(v, item) }
         homeAdapter = VideoAdapter(isLargeHomeCard = true) { item ->
             openVideo(item.url, titleHint = item.title, pushHistory = true)
         }
         relatedAdapter = VideoAdapter(isLargeHomeCard = false) { item ->
             openVideo(item.url, titleHint = item.title, pushHistory = true)
         }
-        libraryAdapter = LibraryAdapter(
-            onClick = { item ->
-                if (item.url.startsWith(PLAYLIST_PREFIX)) {
-                    activePlaylistName = item.url.removePrefix(PLAYLIST_PREFIX)
-                    refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
-                } else {
-                    openVideo(item.url, titleHint = item.title, pushHistory = true)
-                }
-            },
-            onDelete = { item ->
-                when {
-                    item.url.startsWith(PLAYLIST_PREFIX) -> {
-                        val plName = item.url.removePrefix(PLAYLIST_PREFIX)
-                        AlertDialog.Builder(this)
-                            .setTitle("Xóa playlist?")
-                            .setMessage("Xóa playlist \"$plName\" khỏi thư viện TGY?")
-                            .setPositiveButton("Xóa") { _, _ ->
-                                library.deletePlaylist(plName)
-                                scheduleCloudSync()
-                                refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
-                            }
-                            .setNegativeButton("Hủy", null)
-                            .show()
-                    }
-                    currentLibKey == LocalLibrary.KEY_LOCAL_MUSIC -> {
-                        library.hideLocalMusic(item.url)
-                        Toast.makeText(this, "Đã ẩn khỏi TGY (file gốc trên máy vẫn giữ nguyên)", Toast.LENGTH_SHORT).show()
-                        refreshLibrary(LocalLibrary.KEY_LOCAL_MUSIC, pushHistory = false)
-                    }
-                    currentLibKey == LocalLibrary.KEY_PLAYLISTS && activePlaylistName != null -> {
-                        val plName = activePlaylistName!!
-                        library.removeFromPlaylist(plName, item.url)
-                        Toast.makeText(this, "Đã xóa khỏi \"$plName\"", Toast.LENGTH_SHORT).show()
-                        scheduleCloudSync()
-                        refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
-                    }
-                    else -> {
-                        library.removeFromKey(currentLibKey, item.url)
-                        Toast.makeText(this, "Đã xóa khỏi danh sách", Toast.LENGTH_SHORT).show()
-                        scheduleCloudSync()
-                        refreshLibrary(currentLibKey, pushHistory = false)
-                    }
-                }
-            }
-        )
+        libraryAdapter = LibraryAdapter { item ->
+            openVideo(item.url, titleHint = item.title, pushHistory = true)
+        }
 
         setupCategoryChips()
         VideoAdapter.onChannelClick = { showChannel(it.channelUrl, it.channel) }
@@ -1108,18 +1015,6 @@ class MainActivity : AppCompatActivity() {
         loadAndPlay(previous.first, pushHistory = false, titleHint = previous.second)
     }
 
-    override fun onResume() {
-        super.onResume()
-        updateKeepScreenOn()
-    }
-
-    override fun onPause() {
-        if (!isInPictureInPictureMode) {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-        super.onPause()
-    }
-
     override fun onDestroy() {
         PlaybackService.onSkipNext = null
         PlaybackService.onSkipPrevious = null
@@ -1134,10 +1029,6 @@ class MainActivity : AppCompatActivity() {
         controller = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
-        if (pipReceiverRegistered) {
-            runCatching { unregisterReceiver(pipActionReceiver) }
-            pipReceiverRegistered = false
-        }
         super.onDestroy()
     }
 
@@ -1253,6 +1144,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun switchTab(tab: Int, animate: Boolean = true) {
+        // mở tab Đang phát khi máy đã nằm ngang thì vào full luôn
+        if (isLandscapeNow() && currentStream != null) binding.root.post {
+            if (currentTab == TAB_PLAYER && !isFullscreen && !isInPictureInPictureMode) {
+                setFullscreen(true)
+                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
         if (tab != TAB_PLAYER && isFullscreen) setFullscreen(false)
         val fromTab = currentTab
         if (currentTab == TAB_HOME && tab != TAB_HOME) {
@@ -1260,7 +1158,6 @@ class MainActivity : AppCompatActivity() {
             if (isHomeSearchMode) homeSearchScrollState = scroll else homeTrendingScrollState = scroll
         }
         currentTab = tab
-        updateKeepScreenOn()
         val pages = listOf(binding.tabHome, binding.tabShorts, binding.tabPlayer, binding.tabLibrary) // đúng thứ tự TAB_*
         pages.forEach {
             it.animate().cancel()
@@ -1319,7 +1216,6 @@ class MainActivity : AppCompatActivity() {
         styleNav(tab == TAB_SHORTS, binding.pillShorts, binding.ivNavShorts, binding.tvNavShorts)
         styleNav(tab == TAB_PLAYER, binding.pillPlayer, binding.ivNavPlayer, binding.tvNavPlayer)
         styleNav(tab == TAB_LIBRARY, binding.pillLibrary, binding.ivNavLibrary, binding.tvNavLibrary)
-        updateMiniPlayerUi()
     }
 
     private fun setSearchTextSilently(text: String) {
@@ -2152,7 +2048,8 @@ class MainActivity : AppCompatActivity() {
             binding.mainContent.setPadding(0, 0, 0, 0)
             val params = binding.playerContainer.layoutParams
             params.height = ViewGroup.LayoutParams.MATCH_PARENT
-            binding.playerContainer.layoutParams = params
+            binding.playerContainer.layoutParams = LinearLayout.LayoutParams(-1, -1)
+            binding.tabPlayer.setPadding(0, 0, 0, 0)
         } else {
             requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             bars.show(WindowInsetsCompat.Type.systemBars())
@@ -2167,6 +2064,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        applyOrientationUi()
         if (currentTab == TAB_PLAYER && !isInPictureInPictureMode) {
             val isLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
             if (isLandscape && !isFullscreen) {
@@ -2538,16 +2436,6 @@ class MainActivity : AppCompatActivity() {
                     val item = buildMediaItemForStream(updated, selectedSubtitle)
                     activeController.setMediaItem(item, pos)
                     applyTrackPreferences(activeController)
-                    if (chosen.isHls) {
-                        val tp = activeController.trackSelectionParameters.buildUpon()
-                        if (chosen.height > 0) {
-                            tp.setMaxVideoSize(Int.MAX_VALUE, chosen.height)
-                            tp.setMinVideoSize(0, 0)
-                        } else {
-                            tp.clearVideoSizeConstraints()
-                        }
-                        activeController.trackSelectionParameters = tp.build()
-                    }
                     activeController.prepare()
                     activeController.playWhenReady = shouldPlay
                     applySpeedAndPitch()
@@ -3008,13 +2896,9 @@ class MainActivity : AppCompatActivity() {
         binding.btnCreatePlaylist.visibility =
             if (key == LocalLibrary.KEY_PLAYLISTS) View.VISIBLE else View.GONE
 
-        if (key != LocalLibrary.KEY_PLAYLISTS) {
-            activePlaylistName = null
-        }
-
         if (isLocalMusic) {
             if (!LocalMusicHelper.hasPermission(this)) {
-                libraryAdapter.submitGrouped(emptyList(), showTime = false, allowDelete = false)
+                libraryAdapter.submitGrouped(emptyList(), showTime = false)
                 binding.tvLibCount.text = "Chưa có quyền đọc nhạc"
                 binding.tvLibEmpty.visibility = View.VISIBLE
                 binding.btnClearHistory.visibility = View.GONE
@@ -3022,10 +2906,9 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             lifecycleScope.launch {
-                val hidden = library.getHiddenLocalUrls()
-                localMusicCache = LocalMusicHelper.scanAudio(this@MainActivity).filterNot { it.url in hidden }
+                localMusicCache = LocalMusicHelper.scanAudio(this@MainActivity)
                 if (currentLibKey == LocalLibrary.KEY_LOCAL_MUSIC) {
-                    libraryAdapter.submitGrouped(localMusicCache, showTime = false, allowDelete = true)
+                    libraryAdapter.submitGrouped(localMusicCache, showTime = false)
                     binding.tvLibCount.text = "${localMusicCache.size} bài nhạc trên máy"
                     binding.tvLibEmpty.visibility = if (localMusicCache.isEmpty()) View.VISIBLE else View.GONE
                     binding.btnClearHistory.visibility = View.GONE
@@ -3034,50 +2917,18 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        if (key == LocalLibrary.KEY_PLAYLISTS) {
-            val selectedPl = activePlaylistName
-            if (selectedPl == null) {
-                val names = library.getPlaylistNames()
-                val plCards = names.map { name ->
-                    val plItems = library.getPlaylistItems(name)
-                    VideoCard(
-                        title = name,
-                        url = PLAYLIST_PREFIX + name,
-                        channel = "${plItems.size} video • Bấm để mở",
-                        thumbnailUrl = plItems.firstOrNull()?.thumbnailUrl.orEmpty()
-                    )
-                }
-                libraryAdapter.submitGrouped(plCards, showTime = false, allowDelete = true)
-                binding.tvLibCount.text = "${names.size} playlist"
-                binding.tvLibEmpty.visibility = if (plCards.isEmpty()) View.VISIBLE else View.GONE
-                binding.btnClearHistory.visibility = View.GONE
-                return
-            } else {
-                val plItems = library.getPlaylistItems(selectedPl)
-                libraryAdapter.submitGrouped(plItems, showTime = false, allowDelete = true)
-                binding.tvLibCount.text = "Playlist: $selectedPl (${plItems.size} video)"
-                binding.tvLibEmpty.visibility = if (plItems.isEmpty()) View.VISIBLE else View.GONE
-                binding.btnClearHistory.visibility = View.VISIBLE
-                binding.tvClearHistoryAction.text = "← Playlist"
-                binding.btnClearHistory.setOnClickListener {
-                    activePlaylistName = null
-                    binding.tvClearHistoryAction.text = "Xóa hết"
-                    refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
-                }
-                return
-            }
+        val list = if (key == LocalLibrary.KEY_PLAYLISTS) {
+            library.getAllPlaylistItemsFlattened()
+        } else {
+            library.getList(key)
         }
-
-        binding.tvClearHistoryAction.text = "Xóa hết"
-        binding.btnClearHistory.setOnClickListener {
-            library.clearKey(LocalLibrary.KEY_HISTORY)
-            refreshLibrary(LocalLibrary.KEY_HISTORY, pushHistory = false)
-            Toast.makeText(this, "Đã xóa lịch sử", Toast.LENGTH_SHORT).show()
+        libraryAdapter.submitGrouped(list, showTime = isHistory)
+        binding.tvLibCount.text = if (key == LocalLibrary.KEY_PLAYLISTS) {
+            val plCount = library.getPlaylistNames().size
+            "$plCount playlist • ${list.size} video"
+        } else {
+            "${list.size} video"
         }
-
-        val list = library.getList(key)
-        libraryAdapter.submitGrouped(list, showTime = isHistory, allowDelete = true)
-        binding.tvLibCount.text = "${list.size} video"
         binding.tvLibEmpty.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
         binding.btnClearHistory.visibility =
             if (isHistory && list.isNotEmpty()) View.VISIBLE else View.GONE
@@ -3137,7 +2988,7 @@ class MainActivity : AppCompatActivity() {
             activeVideoUrl = url
             activeVideoTitle = titleHint.ifBlank { "Nhạc trên máy" }
             binding.tvStatus.text = activeVideoTitle
-            binding.tvStatus.visibility = View.VISIBLE
+            binding.tvStatus.visibility = View.GONE
             binding.tvPlayerTopTitle.text = activeVideoTitle
             binding.tvPlayerChannel.text = "Music Local • Ngoại tuyến"
             binding.audioOnlyOverlay.visibility = View.VISIBLE
@@ -3178,7 +3029,6 @@ class MainActivity : AppCompatActivity() {
         binding.videoTransitionOverlay.alpha = 1f
         binding.videoTransitionOverlay.visibility = View.VISIBLE
 
-        miniPlayerDismissed = false
         activeVideoUrl = normalizedUrl
         activeVideoTitle = titleHint.ifBlank { "Đang tải..." }
         activeVideoStartedAtMs = 0L
@@ -3231,7 +3081,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 binding.tvStatus.text = stream.title
-                binding.tvStatus.visibility = View.VISIBLE
+                binding.tvStatus.visibility = View.GONE
                 binding.tvPlayerTopTitle.text = stream.title
                 binding.tvPlayerChannel.text = stream.channel
                 binding.tvQualityBadge.text = if (stream.isLive && !stream.infoText.startsWith("LIVE")) "LIVE • ${stream.infoText}" else stream.infoText
@@ -3318,17 +3168,59 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isLandscapeNow() =
+        resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    private fun applyOrientationUi() {
+        val land = isLandscapeNow()
+        val dp = resources.displayMetrics.density
+        binding.homeHeader.getChildAt(0).visibility = if (land) View.GONE else View.VISIBLE
+        binding.rvHome.layoutManager = androidx.recyclerview.widget.GridLayoutManager(this, if (land) 2 else 1)
+
+        // Ngang: thanh điều hướng chuyển thành cột bên trái
+        val root = binding.rootLayout
+        val nav = binding.bottomNav
+        root.orientation = if (land) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        nav.orientation = if (land) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        root.removeView(nav)
+        root.addView(nav, if (land) 0 else root.childCount,
+            if (land) LinearLayout.LayoutParams((76 * dp).toInt(), -1)
+            else LinearLayout.LayoutParams(-1, (64 * dp).toInt()))
+        binding.mainContent.layoutParams =
+            if (land) LinearLayout.LayoutParams(0, -1, 1f) else LinearLayout.LayoutParams(-1, 0, 1f)
+        for (k in 0 until nav.childCount) {
+            nav.getChildAt(k).layoutParams =
+                if (land) LinearLayout.LayoutParams(-1, 0, 1f) else LinearLayout.LayoutParams(0, -1, 1f)
+        }
+    }
+
+    /** Ngang (không full): video bên trái, thông tin và đề xuất bên phải. */
+    private fun applyPlayerColumns() {
+        val land = isLandscapeNow()
+        binding.tabPlayer.orientation = if (land) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        binding.playerTopBar.visibility = if (land) View.GONE else View.VISIBLE
+        binding.playerDivider.visibility = if (land) View.GONE else View.VISIBLE
+        val top = if (land) androidx.core.view.ViewCompat.getRootWindowInsets(binding.root)
+            ?.getInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars())?.top ?: 0 else 0
+        binding.tabPlayer.setPadding(0, top, 0, 0)
+        binding.controlsContainer.layoutParams =
+            if (land) LinearLayout.LayoutParams(0, -1, 1f) else LinearLayout.LayoutParams(-1, 0, 1f)
+    }
+
     private fun applyNormalPlayerHeight() {
         val screenW = resources.displayMetrics.widthPixels
         val targetH = (screenW * 9f / 16f).toInt().coerceAtLeast((210 * resources.displayMetrics.density).toInt())
-        val params = binding.playerContainer.layoutParams
-        params.height = targetH
-        binding.playerContainer.layoutParams = params
+            .coerceAtMost((resources.displayMetrics.heightPixels * 0.55f).toInt())
+        applyPlayerColumns()
+        binding.playerContainer.layoutParams =
+            if (isLandscapeNow()) LinearLayout.LayoutParams(0, -1, 1.4f) else LinearLayout.LayoutParams(-1, targetH)
     }
 
     private fun enterPip() {
-        enterPictureInPictureMode(buildPipParams())
-        updateKeepScreenOn()
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .build()
+        enterPictureInPictureMode(params)
     }
 
     override fun onUserLeaveHint() {
@@ -3365,14 +3257,9 @@ class MainActivity : AppCompatActivity() {
             applyNormalPlayerHeight()
             ViewCompat.requestApplyInsets(binding.rootLayout)
         }
-        updateKeepScreenOn()
     }
 
     companion object {
-        private const val PLAYLIST_PREFIX = "tgy://playlist/"
-        private const val ACTION_PIP_REW10 = "com.tgy.player.action.PIP_REW10"
-        private const val ACTION_PIP_PLAY_PAUSE = "com.tgy.player.action.PIP_PLAY_PAUSE"
-        private const val ACTION_PIP_FF10 = "com.tgy.player.action.PIP_FF10"
         private var hasShownLaunchSplash = false
         private const val CAT_ALL = 0
         private const val CAT_MUSIC = 1
@@ -3483,70 +3370,20 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun setupShorts() {
-        val shortsLoadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                2_000, // minBufferMs
-                15_000, // maxBufferMs
-                500, // bufferForPlaybackMs (phát cực nhanh ~0.5s)
-                1_000 // bufferForPlaybackAfterRebufferMs
-            )
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
-        shortsPlayer = ExoPlayer.Builder(this)
-            .setLoadControl(shortsLoadControl)
-            .build().apply {
-                repeatMode = Player.REPEAT_MODE_ONE
-                volume = 1f
-                addListener(object : Player.Listener {
-                    override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        updateKeepScreenOn()
-                    }
-
-                    override fun onRenderedFirstFrame() {
-                        val pos = currentShortPos
-                        if (pos >= 0) {
-                            shortsAdapter.getHolder(pos)?.let { h ->
-                                h.pbLoading.visibility = View.GONE
-                                h.ivThumb.visibility = View.GONE
-                            }
-                            if (shortPrefetchedForPos != pos) {
-                                shortPrefetchedForPos = pos
-                                preloadShortsAround(pos)
-                            }
-                        }
-                    }
-
-                    override fun onPlaybackStateChanged(playbackState: Int) {
-                        val pos = currentShortPos
-                        val h = if (pos >= 0) shortsAdapter.getHolder(pos) else null
-                        when (playbackState) {
-                            Player.STATE_BUFFERING -> h?.pbLoading?.visibility = View.VISIBLE
-                            Player.STATE_READY -> h?.pbLoading?.visibility = View.GONE
-                            else -> Unit
-                        }
-                    }
-
-                    override fun onPlayerError(error: PlaybackException) {
-                        val sp = shortsPlayer ?: return
-                        if (!shortTriedFallback && currentShortFallbackUrl.isNotBlank()) {
-                            shortTriedFallback = true
-                            sp.setMediaSource(ShortsCache.source(applicationContext, currentShortFallbackUrl))
-                            sp.volume = if (shortsMuted) 0f else 1f
-                            sp.prepare()
-                            sp.play()
-                            return
-                        }
-                        if (currentShortPos >= 0) {
-                            shortsAdapter.getHolder(currentShortPos)?.let { h ->
-                                h.pbLoading.visibility = View.GONE
-                                h.ivThumb.visibility = View.VISIBLE
-                            }
-                        }
-                    }
-                })
-            }
+        shortsPlayer = ExoPlayer.Builder(this).build().apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+            volume = 1f
+            addListener(object : Player.Listener {
+                private var retried = ""
+                override fun onPlayerError(error: PlaybackException) {
+                    val pos = binding.vpShorts.currentItem
+                    val key = YouTubeUrlUtils.dedupKey(shortsAdapter.getItem(pos)?.url ?: return)
+                    shortsStreamCache.remove(key)
+                    if (retried != key) { retried = key; playShortAt(pos) }
+                }
+            })
+        }
         shortsPlayerView = PlayerView(this).apply {
             useController = false
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -3686,50 +3523,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun pickFallbackShortUrl(stream: ExtractedStream, primary: String): String {
-        val hls = stream.qualityOptions.firstOrNull { it.isHls && it.url.isNotBlank() && it.url != primary }?.url
-        if (!hls.isNullOrBlank()) return hls
-        val merged = if (stream.hdVideoUrl.isNotBlank() && stream.hdAudioUrl.isNotBlank()) {
-            stream.hdVideoUrl + "\n" + stream.hdAudioUrl
-        } else ""
-        if (merged.isNotBlank() && merged != primary) return merged
-        val other = stream.qualityOptions.firstOrNull { it.url.isNotBlank() && it.url != primary }?.url.orEmpty()
-        if (other.isNotBlank()) return other
-        return if (stream.url.isNotBlank() && stream.url != primary) stream.url else ""
+    private fun pickBestShortUrl(stream: ExtractedStream): String {
+        val muxed = stream.qualityOptions.filter { it.url.isNotBlank() }.maxByOrNull { it.height }?.url ?: stream.url
+        return muxed
     }
 
-    private fun pickBestShortUrl(stream: ExtractedStream): String {
-        val directOpts = stream.qualityOptions.filter { !it.isHls && it.url.isNotBlank() }
-        // Ưu tiên luồng MP4 gộp sẵn 360p-720p: load nhanh gấp nhiều lần so với 1080p tách tiếng
-        val fastMuxed = directOpts.filter { it.height in 360..720 }.maxByOrNull { it.height }?.url
-            ?: directOpts.filter { it.height in 1..359 }.maxByOrNull { it.height }?.url
-            ?: directOpts.minByOrNull { if (it.height > 0) it.height else Int.MAX_VALUE }?.url
-        if (!fastMuxed.isNullOrBlank()) return fastMuxed
-        if (stream.hdVideoUrl.isNotBlank() && stream.hdAudioUrl.isNotBlank()) {
-            return stream.hdVideoUrl + "\n" + stream.hdAudioUrl
+    private val shortsInFlight = mutableMapOf<String, kotlinx.coroutines.Deferred<String>>()
+
+    private fun resolveShort(url: String): kotlinx.coroutines.Deferred<String> {
+        val key = YouTubeUrlUtils.dedupKey(url)
+        return shortsInFlight.getOrPut(key) {
+            lifecycleScope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                val best = YouTubeExtractor.extract(url).getOrNull()?.let { pickBestShortUrl(it) }.orEmpty()
+                if (best.isNotBlank()) shortsStreamCache[key] = best
+                if (shortsStreamCache.size > 30) shortsStreamCache.remove(shortsStreamCache.keys.first())
+                shortsInFlight.remove(key)
+                best
+            }
         }
-        return stream.url
     }
 
     private fun preloadShortsAround(position: Int) {
-        val targets = listOf(position + 1, position + 2, position + 3)
-        for (idx in targets) {
+        for (idx in position + 1..position + 3) {
             val card = shortsAdapter.getItem(idx) ?: continue
-            val key = YouTubeUrlUtils.dedupKey(card.url)
-            if (shortsStreamCache.containsKey(key)) continue
-            shortsStreamCache[key] = "" // mark in-flight
+            if (shortsStreamCache.containsKey(YouTubeUrlUtils.dedupKey(card.url))) continue
             lifecycleScope.launch {
-                val res = YouTubeExtractor.extract(card.url)
-                res.onSuccess { stream ->
-                    shortsStreamCache[key] = pickBestShortUrl(stream)
-                    ShortsCache.prefetch(applicationContext, lifecycleScope, shortsStreamCache[key].orEmpty())
-                    if (shortsStreamCache.size > 30) {
-                        val first = shortsStreamCache.keys.firstOrNull()
-                        if (first != null) shortsStreamCache.remove(first)
-                    }
-                }.onFailure {
-                    shortsStreamCache.remove(key)
-                }
+                ShortsCache.prefetch(applicationContext, lifecycleScope, resolveShort(card.url).await())
             }
         }
     }
@@ -3787,7 +3606,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun playShortAt(position: Int) {
         val card = shortsAdapter.getItem(position) ?: return
         val pv = shortsPlayerView ?: return
@@ -3811,124 +3629,29 @@ class MainActivity : AppCompatActivity() {
         }
 
         val key = YouTubeUrlUtils.dedupKey(card.url)
-        val cachedUrl = shortsStreamCache[key].orEmpty()
-        if (cachedUrl.isNotBlank()) {
-            currentShortPos = position
-            shortTriedFallback = false
-            currentShortFallbackUrl = ""
-            sp.setMediaSource(ShortsCache.source(applicationContext, cachedUrl))
+        shortsExtractJob = lifecycleScope.launch {
+            val url = shortsStreamCache[key] ?: resolveShort(card.url).await()
+            if (currentTab != TAB_SHORTS || binding.vpShorts.currentItem != position) return@launch
+            if (url.isBlank()) {
+                shortsAdapter.getHolder(position)?.pbLoading?.visibility = View.GONE
+                showNotice("Không tải được video này, vuốt qua hoặc làm mới")
+                return@launch
+            }
+            sp.setMediaSource(ShortsCache.source(applicationContext, url))
             sp.volume = if (shortsMuted) 0f else 1f
             sp.prepare()
             sp.play()
+            shortsAdapter.getHolder(position)?.let { h ->
+                h.pbLoading.visibility = View.GONE
+                h.ivThumb.visibility = View.GONE
+            }
             library.addToHistory(card)
             scheduleCloudSync(delayMs = 4000L)
-            return
-        }
-
-        shortsExtractJob = lifecycleScope.launch {
-            YouTubeExtractor.extract(card.url).onSuccess { stream ->
-                val bestUrl = pickBestShortUrl(stream)
-                shortsStreamCache[key] = bestUrl
-                if (currentTab != TAB_SHORTS || binding.vpShorts.currentItem != position) return@onSuccess
-                currentShortPos = position
-                shortTriedFallback = false
-                currentShortFallbackUrl = pickFallbackShortUrl(stream, bestUrl)
-                sp.setMediaSource(ShortsCache.source(applicationContext, bestUrl))
-                sp.volume = if (shortsMuted) 0f else 1f
-                sp.prepare()
-                sp.play()
-                library.addToHistory(card)
-                scheduleCloudSync(delayMs = 4000L)
-            }.onFailure {
-                shortsAdapter.getHolder(position)?.pbLoading?.visibility = View.GONE
-            }
+            preloadShortsAround(position)
         }
     }
 
-    private fun currentShareUrl(): String {
-        val raw = currentStream?.sourceUrl?.takeIf { it.isNotBlank() } ?: activeVideoUrl.orEmpty()
-        return if (raw.isNotBlank()) YouTubeUrlUtils.normalizeUrl(raw) else ""
-    }
-
-    private fun showPlayerMoreMenu() {
-        val shareUrl = currentShareUrl()
-        val title = currentStream?.title ?: activeVideoTitle.ifBlank { "Video TGY" }
-        val options = arrayOf(
-            "Chia sẻ link YouTube",
-            "Sao chép link YouTube",
-            "Thêm vào playlist"
-        )
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> {
-                        if (shareUrl.isBlank()) {
-                            Toast.makeText(this, "Chưa có link video để chia sẻ", Toast.LENGTH_SHORT).show()
-                        } else {
-                            val send = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, title)
-                                putExtra(Intent.EXTRA_TEXT, shareUrl)
-                            }
-                            startActivity(Intent.createChooser(send, "Chia sẻ link YouTube"))
-                        }
-                    }
-                    1 -> {
-                        if (shareUrl.isBlank()) {
-                            Toast.makeText(this, "Chưa có link video để sao chép", Toast.LENGTH_SHORT).show()
-                        } else {
-                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            cm.setPrimaryClip(android.content.ClipData.newPlainText("YouTube Link", shareUrl))
-                            Toast.makeText(this, "Đã sao chép link YouTube", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    2 -> showAddToPlaylistDialog()
-                }
-            }
-            .setNegativeButton("Đóng", null)
-            .show()
-    }
-
-    private fun showAddToPlaylistDialog() {
-        val url = currentShareUrl()
-        if (url.isBlank()) {
-            Toast.makeText(this, "Chưa có video nào đang mở", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val stream = currentStream
-        val card = VideoCard(
-            title = stream?.title ?: activeVideoTitle.ifBlank { "Video" },
-            url = url,
-            channel = stream?.channel ?: "YouTube",
-            thumbnailUrl = stream?.thumbnailUrl.orEmpty(),
-            durationSec = stream?.durationSec ?: -1L,
-            isLive = stream?.isLive == true
-        )
-        val names = library.getPlaylistNames()
-        val items = Array(names.size + 1) { idx ->
-            if (idx == 0) "+ Tạo playlist mới..." else names[idx - 1]
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Lưu vào playlist")
-            .setItems(items) { _, which ->
-                if (which == 0) {
-                    showCreatePlaylistDialog(autoAddCard = card)
-                } else {
-                    val chosen = names[which - 1]
-                    library.addToPlaylist(chosen, card)
-                    scheduleCloudSync()
-                    Toast.makeText(this, "Đã lưu vào \"$chosen\"", Toast.LENGTH_SHORT).show()
-                    if (currentTab == TAB_LIBRARY && currentLibKey == LocalLibrary.KEY_PLAYLISTS) {
-                        refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
-                    }
-                }
-            }
-            .setNegativeButton("Hủy", null)
-            .show()
-    }
-
-    private fun showCreatePlaylistDialog(autoAddCard: VideoCard? = null) {
+    private fun showCreatePlaylistDialog() {
         val input = EditText(this).apply {
             hint = "Tên playlist mới (vd: Nhạc học bài)"
             setPadding(32, 24, 32, 24)
@@ -3939,16 +3662,9 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Tạo") { _, _ ->
                 val name = input.text?.toString().orEmpty().trim()
                 if (library.createPlaylist(name)) {
-                    if (autoAddCard != null) {
-                        library.addToPlaylist(name, autoAddCard)
-                        Toast.makeText(this, "Đã tạo & lưu vào \"$name\"", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(this, "Đã tạo playlist \"$name\"", Toast.LENGTH_SHORT).show()
-                    }
+                    Toast.makeText(this, "Đã tạo playlist \"$name\"", Toast.LENGTH_SHORT).show()
                     scheduleCloudSync()
-                    if (currentTab == TAB_LIBRARY && currentLibKey == LocalLibrary.KEY_PLAYLISTS) {
-                        refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
-                    }
+                    refreshLibrary(LocalLibrary.KEY_PLAYLISTS, pushHistory = false)
                 } else {
                     Toast.makeText(this, "Tên playlist trống hoặc đã tồn tại", Toast.LENGTH_SHORT).show()
                 }
@@ -3974,129 +3690,6 @@ class MainActivity : AppCompatActivity() {
         binding.playerView.findViewById<TextView>(R.id.btnFsPitch)?.apply {
             text = if (syncPitch) "Pitch ON" else "Pitch"
             setBackgroundResource(if (syncPitch) R.drawable.bg_btn_glass_active else R.drawable.bg_btn_glass)
-        }
-    }
-
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun setupMiniPlayerAndScrubPreview() {
-        binding.miniPlayerBar.setOnClickListener {
-            if (!activeVideoUrl.isNullOrBlank()) {
-                switchTab(TAB_PLAYER)
-                updateBackButtonsVisibility()
-            }
-        }
-        binding.btnMiniPlayPause.setOnClickListener {
-            controller?.let { c ->
-                if (c.isPlaying) c.pause() else c.play()
-                updateMiniPlayerUi()
-            }
-        }
-        binding.btnPlayerMore.setOnClickListener { showPlayerMoreMenu() }
-        binding.btnAddToPlaylist.setOnClickListener { showAddToPlaylistDialog() }
-        binding.btnMiniClose.setOnClickListener {
-            miniPlayerDismissed = true
-            controller?.pause()
-            binding.miniPlayerBar.visibility = View.GONE
-        }
-
-        val timeBar = binding.playerView.findViewById<ZigzagTimeBar>(androidx.media3.ui.R.id.exo_progress)
-        val previewCard = binding.playerView.findViewById<View>(R.id.scrubPreviewCard)
-        val previewThumb = binding.playerView.findViewById<android.widget.ImageView>(R.id.ivScrubPreviewThumb)
-        val previewTime = binding.playerView.findViewById<TextView>(R.id.tvScrubPreviewTime)
-
-        timeBar?.onScrubPreviewChanged = { scrubbing, posMs, frac ->
-            if (previewCard != null) {
-                if (scrubbing) {
-                    previewCard.visibility = View.VISIBLE
-                    val totalSec = (posMs / 1000L).coerceAtLeast(0L)
-                    val hh = totalSec / 3600L
-                    val mm = (totalSec % 3600L) / 60L
-                    val ss = totalSec % 60L
-                    previewTime?.text = if (hh > 0L) {
-                        String.format(java.util.Locale.US, "%d:%02d:%02d", hh, mm, ss)
-                    } else {
-                        String.format(java.util.Locale.US, "%d:%02d", mm, ss)
-                    }
-                    val frameset = currentStream?.previewFrameset
-                    if (frameset != null && previewThumb != null) {
-                        val hit = StoryboardPreviewCache.getCachedFrame(frameset, posMs)
-                        val frameKey = "sb:${currentStream?.videoId ?: activeVideoUrl}:${hit?.first ?: -1}"
-                        if (hit?.second != null) {
-                            previewThumb.tag = frameKey
-                            previewThumb.setImageBitmap(hit.second)
-                        } else if (previewThumb.tag != frameKey) {
-                            previewThumb.tag = frameKey
-                            lifecycleScope.launch {
-                                val bmp = StoryboardPreviewCache.loadFrame(frameset, posMs)
-                                if (bmp != null && previewThumb.tag == frameKey) {
-                                    previewThumb.setImageBitmap(bmp)
-                                }
-                            }
-                        }
-                    } else {
-                        val thumbUrl = currentStream?.thumbnailUrl.orEmpty()
-                        if (thumbUrl.isNotBlank() && previewThumb != null && previewThumb.tag != thumbUrl) {
-                            previewThumb.tag = thumbUrl
-                            val cached = Images.cache.get(thumbUrl)
-                            if (cached != null) {
-                                previewThumb.setImageBitmap(cached)
-                            } else {
-                                lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                    val bmp = runCatching { Images.download(thumbUrl, 320) }.getOrNull()
-                                    if (bmp != null) {
-                                        Images.cache.put(thumbUrl, bmp)
-                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                            if (previewThumb.tag == thumbUrl) previewThumb.setImageBitmap(bmp)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    val parentW = (previewCard.parent as? View)?.width ?: 0
-                    val cardW = previewCard.width.takeIf { it > 0 } ?: 160
-                    if (parentW > cardW) {
-                        val maxShift = (parentW - cardW - 24).coerceAtLeast(0).toFloat()
-                        previewCard.translationX = (frac * maxShift).coerceIn(0f, maxShift)
-                    }
-                } else {
-                    previewCard.visibility = View.GONE
-                }
-            }
-        }
-    }
-
-    private fun updateMiniPlayerUi() {
-        val showOnTab = (currentTab == TAB_HOME || currentTab == TAB_LIBRARY)
-        val hasVideo = !activeVideoUrl.isNullOrBlank() && controller != null
-        if (!showOnTab || !hasVideo || miniPlayerDismissed) {
-            binding.miniPlayerBar.visibility = View.GONE
-            return
-        }
-        binding.miniPlayerBar.visibility = View.VISIBLE
-        binding.tvMiniTitle.text = activeVideoTitle.ifBlank { "Đang phát" }
-        binding.tvMiniChannel.text = currentStream?.channel?.ifBlank { "Đang phát nền" } ?: "Music Local"
-        val playing = controller?.isPlaying == true
-        binding.btnMiniPlayPause.setImageResource(
-            if (playing) R.drawable.ic_pause_big else R.drawable.ic_play_circle
-        )
-        val thumbUrl = currentStream?.thumbnailUrl.orEmpty()
-        if (thumbUrl.isNotBlank() && binding.ivMiniThumb.tag != thumbUrl) {
-            binding.ivMiniThumb.tag = thumbUrl
-            val cached = Images.cache.get(thumbUrl)
-            if (cached != null) {
-                binding.ivMiniThumb.setImageBitmap(cached)
-            } else {
-                lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                    val bmp = runCatching { Images.download(thumbUrl, 240) }.getOrNull()
-                    if (bmp != null) {
-                        Images.cache.put(thumbUrl, bmp)
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                            if (binding.ivMiniThumb.tag == thumbUrl) binding.ivMiniThumb.setImageBitmap(bmp)
-                        }
-                    }
-                }
-            }
         }
     }
 }

@@ -83,53 +83,23 @@ object YouTubeExtractor {
                 .maxByOrNull { it.averageBitrate }
 
             val qualityOptions = mutableListOf<VideoQualityOption>()
-            val seenQualityKeys = HashSet<String>()
-
-            fun formatHeightLabel(h: Int, fps: Int): String {
-                val base = when {
-                    h >= 2160 -> "2160p (4K)"
-                    h >= 1440 -> "1440p (2K)"
-                    h > 0 -> "${h}p"
-                    else -> "VID"
-                }
-                return if (fps >= 50 && h >= 720) "${base}60" else base
-            }
-
-            // Gộp cả muxed và videoOnly (chỉ dùng videoOnly khi có HLS để luôn có tiếng qua adaptive track)
-            val candidateStreams = if (hls != null) {
-                info.videoStreams + info.videoOnlyStreams
-            } else {
-                info.videoStreams
-            }
-
-            candidateStreams
-                .filter { !it.content.isNullOrBlank() && it.height > 0 }
+            val seenHeights = HashSet<String>()
+            info.videoStreams
+                .filter { !it.content.isNullOrBlank() }
                 .sortedWith(
-                    compareBy<org.schabi.newpipe.extractor.stream.VideoStream> { it.height }
-                        .thenBy { if (it.fps >= 50) 1 else 0 }
+                    compareByDescending<org.schabi.newpipe.extractor.stream.VideoStream> { it.height }
                         .thenByDescending { it.format?.suffix.equals("mp4", true) }
                 )
                 .forEach { vs ->
-                    val fpsBucket = if (vs.fps >= 50 && vs.height >= 720) 60 else 30
-                    val key = "${vs.height}-$fpsBucket"
-                    if (seenQualityKeys.add(key)) {
-                        val label = formatHeightLabel(vs.height, vs.fps)
-                        // Nếu có HLS: dùng HLS + khóa độ phân giải max ở ExoPlayer để luôn có âm thanh đầy đủ (720p60/1080p/2K/4K)
-                        val isAdaptive = hls != null && info.videoStreams.none { it.content == vs.content }
-                        val optUrl = if (isAdaptive) hls!! else vs.content
-                        qualityOptions.add(
-                            VideoQualityOption(
-                                label = label,
-                                url = optUrl,
-                                isHls = isAdaptive,
-                                height = vs.height
-                            )
-                        )
+                    val ext = vs.format?.suffix?.uppercase() ?: "VID"
+                    val key = "${vs.height}-$ext"
+                    if (seenHeights.add(key)) {
+                        val hLabel = if (vs.height > 0) "${vs.height}p ($ext)" else ext
+                        qualityOptions.add(VideoQualityOption(hLabel, vs.content, isHls = false, height = vs.height))
                     }
                 }
-
             if (hls != null) {
-                qualityOptions.add(VideoQualityOption("Tự động", hls, isHls = true, height = 0))
+                qualityOptions.add(VideoQualityOption("Tự động (HLS)", hls, isHls = true, height = 0))
             }
             if (audioOnly != null && qualityOptions.isEmpty()) {
                 qualityOptions.add(VideoQualityOption("Audio ${audioOnly.averageBitrate}kbps", audioOnly.content, isHls = false, height = 0))
@@ -186,32 +156,6 @@ object YouTubeExtractor {
                 .dedupByVideoId(excludeKey = currentKey)
                 .take(20)
 
-            val previewFrameset = runCatching {
-                info.previewFrames
-                    .filter { fs ->
-                        fs.urls.isNotEmpty() &&
-                            fs.frameWidth > 0 &&
-                            fs.frameHeight > 0 &&
-                            fs.totalCount > 0 &&
-                            fs.durationPerFrame > 0 &&
-                            fs.framesPerPageX > 0 &&
-                            fs.framesPerPageY > 0
-                    }
-                    .sortedByDescending { if (it.frameWidth in 120..320) 1_000_000 + it.frameWidth else it.frameWidth }
-                    .firstOrNull()
-                    ?.let { fs ->
-                        StoryboardFrameset(
-                            urls = fs.urls,
-                            frameWidth = fs.frameWidth,
-                            frameHeight = fs.frameHeight,
-                            totalCount = fs.totalCount,
-                            durationPerFrameMs = fs.durationPerFrame,
-                            framesPerPageX = fs.framesPerPageX,
-                            framesPerPageY = fs.framesPerPageY
-                        )
-                    }
-            }.getOrNull()
-
             ExtractedStream(
                 title = info.name ?: "TGY Video",
                 url = url,
@@ -234,8 +178,7 @@ object YouTubeExtractor {
                 viewCount = info.viewCount,
                 likeCount = info.likeCount,
                 channelUrl = info.uploaderUrl ?: "",
-                channelAvatarUrl = info.uploaderAvatars.lastOrNull()?.url ?: "",
-                previewFrameset = previewFrameset
+                channelAvatarUrl = info.uploaderAvatars.lastOrNull()?.url ?: ""
             )
         }
     }
