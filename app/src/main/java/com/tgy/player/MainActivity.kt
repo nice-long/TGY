@@ -3419,7 +3419,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupShorts() {
+        val shortsAudioAttributes = androidx.media3.common.AudioAttributes.Builder()
+            .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+            .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
         shortsPlayer = ExoPlayer.Builder(this).build().apply {
+            setAudioAttributes(shortsAudioAttributes, true)
             repeatMode = Player.REPEAT_MODE_ONE
             volume = 1f
             addListener(object : Player.Listener {

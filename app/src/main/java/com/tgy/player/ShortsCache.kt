@@ -6,6 +6,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -22,6 +23,22 @@ import java.io.File
 object ShortsCache {
     private var cache: SimpleCache? = null
 
+    /** Cấu hình HTTP dùng chung cho Shorts và PlaybackService. */
+    fun httpFactory(): DefaultHttpDataSource.Factory = DefaultHttpDataSource.Factory()
+        .setUserAgent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        )
+        .setDefaultRequestProperties(
+            mapOf(
+                "Referer" to "https://www.youtube.com/",
+                "Origin" to "https://www.youtube.com"
+            )
+        )
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(20000)
+        .setReadTimeoutMs(30000)
+
     @Synchronized
     private fun factory(c: Context): CacheDataSource.Factory {
         val store = cache ?: SimpleCache(
@@ -31,7 +48,7 @@ object ShortsCache {
         ).also { cache = it }
         return CacheDataSource.Factory()
             .setCache(store)
-            .setUpstreamDataSourceFactory(DefaultDataSource.Factory(c))
+            .setUpstreamDataSourceFactory(DefaultDataSource.Factory(c, httpFactory()))
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
